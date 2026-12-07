@@ -25,19 +25,45 @@ impl Default for Hotkeys {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct ModelParams {
     /// 上下文窗口长度（默认 32768 = 32K）
     pub ctx: u32,
     /// GPU 卸载层数（默认 99 表示全部加载至显卡，0 表示纯 CPU）
     pub ngl: i32,
-    /// KV Cache 量化类型："q8_0"（默认） | "f16" | "q4_0"
+    /// KV Cache K 量化类型："q8_0"（默认） | "f16" | "q4_0" | "bf16" | "iq4_nl"
     pub kv_quant: String,
+    /// KV Cache V 量化类型（空字符串表示与 K 相同）
+    pub kv_quant_v: String,
     /// 默认思考等级："off"（默认） | "low" | "medium" | "high" | "max"
     pub reasoning_effort: String,
     /// 闲置多少秒后自动释放显存（默认 30 秒）
     pub idle_secs: u64,
+    /// 推理 CPU 线程数（0 表示由引擎自动决定）
+    pub threads: i32,
+    /// 批处理 / Prompt 处理线程数（0 表示与推理线程一致）
+    pub threads_batch: i32,
+    /// 逻辑批处理大小 -b（0 表示引擎默认 2048）
+    pub batch_size: u32,
+    /// 物理微批处理大小 -ub（0 表示引擎默认 512）
+    pub ubatch_size: u32,
+    /// Flash Attention："auto"（默认） | "on" | "off"
+    pub flash_attn: String,
+    /// 进程/线程优先级：-1(低) | 0(正常) | 1(中) | 2(高) | 3(实时)
+    pub prio: i32,
+    /// MoE 专家卸载策略："auto"（默认随 ngl） | "cpu_layers"（前 N 层放内存） | "cpu_all"（全部专家放内存）
+    pub moe_mode: String,
+    /// moe_mode == "cpu_layers" 时放到 CPU 内存的层数（--n-cpu-moe N）
+    pub moe_cpu_layers: u32,
+    /// GPU 侧热点 MoE 专家缓存大小（MiB，0 表示禁用，--moe-cache-mib N）
+    pub moe_cache_mib: u32,
+    /// GPU 显存自动适配 -fit："auto"（默认不干预） | "on" | "off"
+    pub fit_mode: String,
+    /// 投机解码模式："none"（默认） | "draft-mtp" | "ngram-simple" | "ngram-cache" | "ngram-mod"
+    pub spec_type: String,
+    /// 投机解码步长（--spec-draft-n-max，0 表示引擎默认 3）
+    pub spec_draft_n_max: u32,
     /// 额外启动参数（如 --threads 8）
     pub extra_args: String,
 }
@@ -49,14 +75,82 @@ pub fn normalize_reasoning_effort(v: &str) -> String {
     }
 }
 
+pub fn normalize_kv_quant(v: &str, allow_empty: bool) -> String {
+    let norm = v.trim().to_lowercase();
+    if allow_empty && norm.is_empty() {
+        return String::new();
+    }
+    match norm.as_str() {
+        "f32" | "f16" | "bf16" | "f8_e4m3" | "q8_0" | "q4_0" | "q4_1" | "iq4_nl" | "q5_0" | "q5_1" => norm,
+        _ if allow_empty => String::new(),
+        _ => "q8_0".into(),
+    }
+}
+
+fn normalize_tri_toggle(v: &str) -> String {
+    match v.trim().to_lowercase().as_str() {
+        "on" | "off" => v.trim().to_lowercase(),
+        _ => "auto".into(),
+    }
+}
+
+impl ModelParams {
+    pub fn sanitized(&self) -> Self {
+        let moe_mode = match self.moe_mode.trim().to_lowercase().as_str() {
+            "cpu_all" | "cpu_layers" => self.moe_mode.trim().to_lowercase(),
+            _ => "auto".into(),
+        };
+        let spec_type = match self.spec_type.trim().to_lowercase().as_str() {
+            "draft-mtp" | "ngram-simple" | "ngram-cache" | "ngram-mod" => {
+                self.spec_type.trim().to_lowercase()
+            }
+            _ => "none".into(),
+        };
+        Self {
+            ctx: self.ctx.max(2048),
+            ngl: self.ngl.clamp(0, 999),
+            kv_quant: normalize_kv_quant(&self.kv_quant, false),
+            kv_quant_v: normalize_kv_quant(&self.kv_quant_v, true),
+            reasoning_effort: normalize_reasoning_effort(&self.reasoning_effort),
+            idle_secs: self.idle_secs.max(30),
+            threads: self.threads.clamp(0, 256),
+            threads_batch: self.threads_batch.clamp(0, 256),
+            batch_size: if self.batch_size == 0 { 0 } else { self.batch_size.clamp(32, 16384) },
+            ubatch_size: if self.ubatch_size == 0 { 0 } else { self.ubatch_size.clamp(32, 16384) },
+            flash_attn: normalize_tri_toggle(&self.flash_attn),
+            prio: self.prio.clamp(-1, 3),
+            moe_mode,
+            moe_cpu_layers: if self.moe_cpu_layers == 0 { 20 } else { self.moe_cpu_layers.clamp(1, 256) },
+            moe_cache_mib: self.moe_cache_mib.min(65536),
+            fit_mode: normalize_tri_toggle(&self.fit_mode),
+            spec_type,
+            spec_draft_n_max: self.spec_draft_n_max.min(32),
+            extra_args: self.extra_args.trim().to_string(),
+        }
+    }
+}
+
 impl Default for ModelParams {
     fn default() -> Self {
         Self {
             ctx: 32768,
             ngl: 99,
             kv_quant: "q8_0".into(),
+            kv_quant_v: String::new(),
             reasoning_effort: "off".into(),
             idle_secs: 30,
+            threads: 0,
+            threads_batch: 0,
+            batch_size: 0,
+            ubatch_size: 0,
+            flash_attn: "auto".into(),
+            prio: 0,
+            moe_mode: "auto".into(),
+            moe_cpu_layers: 20,
+            moe_cache_mib: 0,
+            fit_mode: "auto".into(),
+            spec_type: "none".into(),
+            spec_draft_n_max: 0,
             extra_args: String::new(),
         }
     }
@@ -109,14 +203,28 @@ pub struct LlmSettings {
     pub ctx: u32,
     /// GPU 卸载层数（默认 99）
     pub ngl: i32,
-    /// KV Cache 量化精度（默认 q8_0）
+    /// KV Cache K 量化精度（默认 q8_0）
     pub kv_quant: String,
+    /// KV Cache V 量化精度（空字符串表示跟随 K）
+    pub kv_quant_v: String,
     /// 当前激活模型的默认思考等级："off" | "low" | "medium" | "high" | "max"
     pub reasoning_effort: String,
     /// 闲置多少秒后释放模型
     pub idle_secs: u64,
     /// 预估所需显存（MB），低于该值触发让道检查
     pub required_vram_mb: u64,
+    pub threads: i32,
+    pub threads_batch: i32,
+    pub batch_size: u32,
+    pub ubatch_size: u32,
+    pub flash_attn: String,
+    pub prio: i32,
+    pub moe_mode: String,
+    pub moe_cpu_layers: u32,
+    pub moe_cache_mib: u32,
+    pub fit_mode: String,
+    pub spec_type: String,
+    pub spec_draft_n_max: u32,
     pub extra_args: String,
     /// 每个模型（如 q4m / q2s / custom_xxx）各自独立的参数配置
     pub model_params: std::collections::HashMap<String, ModelParams>,
@@ -170,9 +278,22 @@ impl Default for LlmSettings {
             ctx: 32768,
             ngl: 99,
             kv_quant: "q8_0".into(),
+            kv_quant_v: String::new(),
             reasoning_effort: "off".into(),
             idle_secs: 30,
             required_vram_mb: 2400,
+            threads: 0,
+            threads_batch: 0,
+            batch_size: 0,
+            ubatch_size: 0,
+            flash_attn: "auto".into(),
+            prio: 0,
+            moe_mode: "auto".into(),
+            moe_cpu_layers: 20,
+            moe_cache_mib: 0,
+            fit_mode: "auto".into(),
+            spec_type: "none".into(),
+            spec_draft_n_max: 0,
             extra_args: String::new(),
             model_params: std::collections::HashMap::new(),
             custom_models: Vec::new(),
@@ -530,5 +651,21 @@ mod tests {
         assert_eq!(settings.llm.idle_secs, 30);
         assert_eq!(settings.llm.model_params["q4m"].idle_secs, 30);
         assert_eq!(settings.llm.model_params["q2s"].idle_secs, 60);
+    }
+
+    #[test]
+    fn model_params_deserializes_legacy_json_and_sanitizes() {
+        let legacy = r#"{"ctx":1024,"ngl":99,"kv_quant":"Q8_0","reasoning_effort":"invalid","idle_secs":5,"extra_args":"  --temp 1.0  "}"#;
+        let parsed: ModelParams = serde_json::from_str(legacy).unwrap();
+        let clean = parsed.sanitized();
+        assert_eq!(clean.ctx, 2048);
+        assert_eq!(clean.kv_quant, "q8_0");
+        assert_eq!(clean.reasoning_effort, "off");
+        assert_eq!(clean.idle_secs, 30);
+        assert_eq!(clean.moe_mode, "auto");
+        assert_eq!(clean.moe_cpu_layers, 20);
+        assert_eq!(clean.spec_type, "none");
+        assert_eq!(clean.flash_attn, "auto");
+        assert_eq!(clean.extra_args, "--temp 1.0");
     }
 }

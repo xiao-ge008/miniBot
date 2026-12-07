@@ -921,22 +921,54 @@
     return lines.join('\n');
   }
 
+  function buildCleanModelParams(
+    src?: Partial<ModelParams> | null,
+    overrides?: Partial<ModelParams>,
+  ): ModelParams {
+    const merged = { ...(src ?? {}), ...(overrides ?? {}) };
+    return {
+      ctx: Number(merged.ctx) || 32768,
+      ngl: Number(merged.ngl ?? 99),
+      kv_quant: merged.kv_quant || 'q8_0',
+      kv_quant_v: merged.kv_quant_v ?? '',
+      reasoning_effort: (merged.reasoning_effort || 'off') as ModelParams['reasoning_effort'],
+      idle_secs: Math.max(30, Number(merged.idle_secs) || 30),
+      threads: Math.max(0, Number(merged.threads) || 0),
+      threads_batch: Math.max(0, Number(merged.threads_batch) || 0),
+      batch_size: Math.max(0, Number(merged.batch_size) || 0),
+      ubatch_size: Math.max(0, Number(merged.ubatch_size) || 0),
+      flash_attn: (merged.flash_attn || 'auto') as ModelParams['flash_attn'],
+      prio: Number(merged.prio ?? 0),
+      moe_mode: (merged.moe_mode || 'auto') as ModelParams['moe_mode'],
+      moe_cpu_layers: Math.max(1, Number(merged.moe_cpu_layers) || 20),
+      moe_cache_mib: Math.max(0, Number(merged.moe_cache_mib) || 0),
+      fit_mode: (merged.fit_mode || 'auto') as ModelParams['fit_mode'],
+      spec_type: (merged.spec_type || 'none') as ModelParams['spec_type'],
+      spec_draft_n_max: Math.max(0, Number(merged.spec_draft_n_max) || 0),
+      extra_args: (merged.extra_args || '').trim(),
+    };
+  }
+
   async function handleSaveModelParams(m: ModelCard) {
     try {
-      const cleanParams: ModelParams = {
-        ctx: Number(m.params.ctx) || 32768,
-        ngl: Number(m.params.ngl ?? 99),
-        kv_quant: m.params.kv_quant || 'q8_0',
-        reasoning_effort: (m.params.reasoning_effort || 'off') as ModelParams['reasoning_effort'],
-        idle_secs: Math.max(30, Number(m.params.idle_secs) || 30),
-        extra_args: (m.params.extra_args || '').trim(),
-      };
+      const cleanParams = buildCleanModelParams(m.params);
       overview = await ipc.engineUpdateModelParams(m.id, cleanParams);
       s = await ipc.getSettings();
       flashMsg(`✓ 已保存「${m.name}」的独立参数`);
     } catch (e) {
       flashMsg(`保存模型参数失败：${e}`, 3500);
     }
+  }
+
+  function applyMoeMtpPreset(m: ModelCard) {
+    m.params = buildCleanModelParams(m.params, {
+      ngl: 99,
+      moe_mode: 'cpu_layers',
+      moe_cpu_layers: 20,
+      flash_attn: 'on',
+      spec_type: 'draft-mtp',
+    });
+    void handleSaveModelParams(m);
   }
 
   function openAddCustomModel() {
@@ -1019,14 +1051,9 @@
         vision: Boolean(customForm.mmproj_path.trim()),
         quant_tag: '',
         size_label: '',
-        params: {
-          ctx: existingCard?.params?.ctx || 32768,
-          ngl: existingCard?.params?.ngl ?? 99,
-          kv_quant: existingCard?.params?.kv_quant || 'q8_0',
+        params: buildCleanModelParams(existingCard?.params, {
           reasoning_effort: customForm.reasoning_effort || 'off',
-          idle_secs: existingCard?.params?.idle_secs || 30,
-          extra_args: existingCard?.params?.extra_args || '',
-        },
+        }),
       };
       overview = await ipc.engineSaveCustomModel(payload);
       s = await ipc.getSettings();
@@ -1879,10 +1906,10 @@
 
                             <label class="mc-param-field">
                               <span class="mc-lbl-row">
-                                KV 量化
+                                KV K 量化
                                 <span
                                   class="help-tip"
-                                  data-tip="KV Cache 显存量化精度。Q8_0 可大幅降低长上下文显存占用且几乎无损。"
+                                  data-tip="KV Cache Key 显存量化精度 (-ctk)。Q8_0 可大幅降低长上下文显存占用且几乎无损。"
                                   >?</span
                                 >
                               </span>
@@ -1893,29 +1920,420 @@
                                   handleSaveModelParams(m);
                                 }}
                               >
-                                <option value="q8_0">Q8_0 (默认)</option>
+                                <option value="q8_0">Q8_0 (推荐)</option>
                                 <option value="f16">F16</option>
+                                <option value="bf16">BF16</option>
                                 <option value="q4_0">Q4_0</option>
+                                <option value="iq4_nl">IQ4_NL</option>
                               </select>
                             </label>
 
                             <label class="mc-param-field">
                               <span class="mc-lbl-row">
-                                闲置释放 (秒)
+                                KV V 量化
                                 <span
                                   class="help-tip tip-left"
-                                  data-tip="停止对话超过设定秒数后，自动关闭推理进程并释放全部显存。"
+                                  data-tip="KV Cache Value 显存量化精度 (-ctv)。默认跟随 K 缓存设置，也可单独指定。"
+                                  >?</span
+                                >
+                              </span>
+                              <select
+                                value={m.params.kv_quant_v ?? ''}
+                                onchange={(e) => {
+                                  m.params.kv_quant_v = (e.currentTarget as HTMLSelectElement).value;
+                                  handleSaveModelParams(m);
+                                }}
+                              >
+                                <option value="">跟随 K</option>
+                                <option value="q8_0">Q8_0</option>
+                                <option value="f16">F16</option>
+                                <option value="bf16">BF16</option>
+                                <option value="q4_0">Q4_0</option>
+                                <option value="iq4_nl">IQ4_NL</option>
+                              </select>
+                            </label>
+                          </div>
+
+                          <div class="mc-adv-grid">
+                            <label class="mc-param-field">
+                              <span class="mc-lbl-row">
+                                推理线程 (-t)
+                                <span
+                                  class="help-tip"
+                                  data-tip="生成阶段使用的 CPU 线程数（0=自动）。MoE 专家放内存时建议设为物理核数或 6~12。"
                                   >?</span
                                 >
                               </span>
                               <input
                                 type="number"
-                                min="30"
-                                step="30"
-                                bind:value={m.params.idle_secs}
-                                onchange={() => handleSaveModelParams(m)}
+                                min="0"
+                                max="256"
+                                value={m.params.threads ?? 0}
+                                onchange={(e) => {
+                                  m.params.threads = Math.max(0, Number((e.currentTarget as HTMLInputElement).value) || 0);
+                                  handleSaveModelParams(m);
+                                }}
                               />
                             </label>
+
+                            <label class="mc-param-field">
+                              <span class="mc-lbl-row">
+                                批处理线程 (-tb)
+                                <span
+                                  class="help-tip"
+                                  data-tip="Prompt 预处理阶段使用的 CPU 线程数（0=与推理线程相同）。"
+                                  >?</span
+                                >
+                              </span>
+                              <input
+                                type="number"
+                                min="0"
+                                max="256"
+                                value={m.params.threads_batch ?? 0}
+                                onchange={(e) => {
+                                  m.params.threads_batch = Math.max(0, Number((e.currentTarget as HTMLInputElement).value) || 0);
+                                  handleSaveModelParams(m);
+                                }}
+                              />
+                            </label>
+
+                            <label class="mc-param-field">
+                              <span class="mc-lbl-row">
+                                批处理 (-b)
+                                <span
+                                  class="help-tip"
+                                  data-tip="逻辑最大批处理 token 数（0=默认 2048，推荐 1024 或 2048）。"
+                                  >?</span
+                                >
+                              </span>
+                              <input
+                                type="number"
+                                min="0"
+                                max="16384"
+                                step="128"
+                                value={m.params.batch_size ?? 0}
+                                onchange={(e) => {
+                                  m.params.batch_size = Math.max(0, Number((e.currentTarget as HTMLInputElement).value) || 0);
+                                  handleSaveModelParams(m);
+                                }}
+                              />
+                            </label>
+
+                            <label class="mc-param-field">
+                              <span class="mc-lbl-row">
+                                微批处理 (-ub)
+                                <span
+                                  class="help-tip"
+                                  data-tip="物理微批处理大小上限（0=默认 512，显存紧张可设为 512 或 1024）。"
+                                  >?</span
+                                >
+                              </span>
+                              <input
+                                type="number"
+                                min="0"
+                                max="16384"
+                                step="64"
+                                value={m.params.ubatch_size ?? 0}
+                                onchange={(e) => {
+                                  m.params.ubatch_size = Math.max(0, Number((e.currentTarget as HTMLInputElement).value) || 0);
+                                  handleSaveModelParams(m);
+                                }}
+                              />
+                            </label>
+
+                            <label class="mc-param-field">
+                              <span class="mc-lbl-row">
+                                Flash Attn
+                                <span
+                                  class="help-tip tip-left"
+                                  data-tip="Flash Attention (-fa)：开启可降低长上下文显存占用并提升速度。"
+                                  >?</span
+                                >
+                              </span>
+                              <select
+                                value={m.params.flash_attn || 'auto'}
+                                onchange={(e) => {
+                                  m.params.flash_attn = (e.currentTarget as HTMLSelectElement).value as ModelParams['flash_attn'];
+                                  handleSaveModelParams(m);
+                                }}
+                              >
+                                <option value="auto">自动</option>
+                                <option value="on">开启 (on)</option>
+                                <option value="off">关闭 (off)</option>
+                              </select>
+                            </label>
+                          </div>
+
+                          <div class="mc-adv-subpanel">
+                            <div class="mc-subpanel-head">
+                              <span class="mc-subpanel-title">🚀 MoE 专家分流 · MTP 投机解码 · 显存调度</span>
+                              <button
+                                type="button"
+                                class="ghost sm preset-btn"
+                                onclick={() => applyMoeMtpPreset(m)}
+                                title="为 16GB 显卡 MoE 模型一键设置：ngl=99、前 20 层 MoE 放内存、开启 Flash Attention 与 MTP 投机解码"
+                              >
+                                ⚡ 16G MoE+MTP 推荐
+                              </button>
+                            </div>
+                            <div class="mc-adv-grid">
+                              <label class="mc-param-field">
+                                <span class="mc-lbl-row">
+                                  MoE 专家分流
+                                  <span
+                                    class="help-tip"
+                                    data-tip="MoE 混合专家权重放内存策略：前 N 层放内存 (--n-cpu-moe) 可保留注意力层在显存，16G 卡跑 35B-A3B 推荐前 20 层放内存。"
+                                    >?</span
+                                  >
+                                </span>
+                                <select
+                                  value={m.params.moe_mode || 'auto'}
+                                  onchange={(e) => {
+                                    m.params.moe_mode = (e.currentTarget as HTMLSelectElement).value as ModelParams['moe_mode'];
+                                    if (m.params.moe_mode === 'cpu_layers' && !m.params.moe_cpu_layers) {
+                                      m.params.moe_cpu_layers = 20;
+                                    }
+                                    handleSaveModelParams(m);
+                                  }}
+                                >
+                                  <option value="auto">默认 (随 ngl)</option>
+                                  <option value="cpu_layers">前 N 层放内存</option>
+                                  <option value="cpu_all">全专家放内存</option>
+                                </select>
+                              </label>
+
+                              {#if (m.params.moe_mode || 'auto') === 'cpu_layers'}
+                                <label class="mc-param-field">
+                                  <span class="mc-lbl-row">
+                                    放内存层数
+                                    <span
+                                      class="help-tip"
+                                      data-tip="将前 N 层的 MoE 路由专家权重放入内存 (--n-cpu-moe N)，剩余层留显存。"
+                                      >?</span
+                                    >
+                                  </span>
+                                  <input
+                                    type="number"
+                                    min="1"
+                                    max="256"
+                                    value={m.params.moe_cpu_layers ?? 20}
+                                    onchange={(e) => {
+                                      m.params.moe_cpu_layers = Math.max(1, Number((e.currentTarget as HTMLInputElement).value) || 20);
+                                      handleSaveModelParams(m);
+                                    }}
+                                  />
+                                </label>
+                              {:else}
+                                <label class="mc-param-field">
+                                  <span class="mc-lbl-row">
+                                    MoE 缓存 (MiB)
+                                    <span
+                                      class="help-tip"
+                                      data-tip="在显存中为 CPU 侧 MoE 专家保留的 LRU 缓存 (--moe-cache-mib)，0=关闭。"
+                                      >?</span
+                                    >
+                                  </span>
+                                  <input
+                                    type="number"
+                                    min="0"
+                                    max="65536"
+                                    step="512"
+                                    value={m.params.moe_cache_mib ?? 0}
+                                    onchange={(e) => {
+                                      m.params.moe_cache_mib = Math.max(0, Number((e.currentTarget as HTMLInputElement).value) || 0);
+                                      handleSaveModelParams(m);
+                                    }}
+                                  />
+                                </label>
+                              {/if}
+
+                              <label class="mc-param-field">
+                                <span class="mc-lbl-row">
+                                  投机解码 (MTP)
+                                  <span
+                                    class="help-tip"
+                                    data-tip="启用投机解码 (--spec-type)：Qwen4/DeepSeek 内置 nextn 头可选 MTP 投机；普通模型可选 N-gram 免外挂投机。"
+                                    >?</span
+                                  >
+                                </span>
+                                <select
+                                  value={m.params.spec_type || 'none'}
+                                  onchange={(e) => {
+                                    m.params.spec_type = (e.currentTarget as HTMLSelectElement).value as ModelParams['spec_type'];
+                                    handleSaveModelParams(m);
+                                  }}
+                                >
+                                  <option value="none">关闭</option>
+                                  <option value="draft-mtp">MTP (draft-mtp)</option>
+                                  <option value="ngram-simple">N-gram 简易</option>
+                                  <option value="ngram-cache">N-gram 缓存</option>
+                                  <option value="ngram-mod">N-gram Mod</option>
+                                </select>
+                              </label>
+
+                              {#if (m.params.spec_type || 'none') !== 'none'}
+                                <label class="mc-param-field">
+                                  <span class="mc-lbl-row">
+                                    投机步长
+                                    <span
+                                      class="help-tip"
+                                      data-tip="单步草稿生成的最大 token 数 (--spec-draft-n-max，0=引擎默认 3)。"
+                                      >?</span
+                                    >
+                                  </span>
+                                  <input
+                                    type="number"
+                                    min="0"
+                                    max="32"
+                                    value={m.params.spec_draft_n_max ?? 0}
+                                    onchange={(e) => {
+                                      m.params.spec_draft_n_max = Math.max(0, Number((e.currentTarget as HTMLInputElement).value) || 0);
+                                      handleSaveModelParams(m);
+                                    }}
+                                  />
+                                </label>
+                              {:else}
+                                <label class="mc-param-field">
+                                  <span class="mc-lbl-row">
+                                    显存适配 (-fit)
+                                    <span
+                                      class="help-tip"
+                                      data-tip="是否允许引擎按剩余显存自动调整未设参数 (-fit on/off)。"
+                                      >?</span
+                                    >
+                                  </span>
+                                  <select
+                                    value={m.params.fit_mode || 'auto'}
+                                    onchange={(e) => {
+                                      m.params.fit_mode = (e.currentTarget as HTMLSelectElement).value as ModelParams['fit_mode'];
+                                      handleSaveModelParams(m);
+                                    }}
+                                  >
+                                    <option value="auto">默认</option>
+                                    <option value="on">开启 (on)</option>
+                                    <option value="off">关闭 (off)</option>
+                                  </select>
+                                </label>
+                              {/if}
+
+                              <label class="mc-param-field">
+                                <span class="mc-lbl-row">
+                                  闲置释放 (秒)
+                                  <span
+                                    class="help-tip tip-left"
+                                    data-tip="停止对话超过设定秒数后，自动关闭推理进程并释放全部显存。"
+                                    >?</span
+                                  >
+                                </span>
+                                <input
+                                  type="number"
+                                  min="30"
+                                  step="30"
+                                  bind:value={m.params.idle_secs}
+                                  onchange={() => handleSaveModelParams(m)}
+                                />
+                              </label>
+                            </div>
+
+                            {#if (m.params.moe_mode || 'auto') === 'cpu_layers' || (m.params.spec_type || 'none') !== 'none'}
+                              <div class="mc-adv-grid secondary-row">
+                                {#if (m.params.moe_mode || 'auto') === 'cpu_layers'}
+                                  <label class="mc-param-field">
+                                    <span class="mc-lbl-row">
+                                      MoE 缓存 (MiB)
+                                      <span
+                                        class="help-tip"
+                                        data-tip="在显存中为 CPU 侧 MoE 专家保留的 LRU 缓存 (--moe-cache-mib)，0=关闭。"
+                                        >?</span
+                                      >
+                                    </span>
+                                    <input
+                                      type="number"
+                                      min="0"
+                                      max="65536"
+                                      step="512"
+                                      value={m.params.moe_cache_mib ?? 0}
+                                      onchange={(e) => {
+                                        m.params.moe_cache_mib = Math.max(0, Number((e.currentTarget as HTMLInputElement).value) || 0);
+                                        handleSaveModelParams(m);
+                                      }}
+                                    />
+                                  </label>
+                                {/if}
+                                {#if (m.params.spec_type || 'none') !== 'none'}
+                                  <label class="mc-param-field">
+                                    <span class="mc-lbl-row">
+                                      显存适配 (-fit)
+                                      <span
+                                        class="help-tip"
+                                        data-tip="是否允许引擎按剩余显存自动调整未设参数 (-fit on/off)。"
+                                        >?</span
+                                      >
+                                    </span>
+                                    <select
+                                      value={m.params.fit_mode || 'auto'}
+                                      onchange={(e) => {
+                                        m.params.fit_mode = (e.currentTarget as HTMLSelectElement).value as ModelParams['fit_mode'];
+                                        handleSaveModelParams(m);
+                                      }}
+                                    >
+                                      <option value="auto">默认</option>
+                                      <option value="on">开启 (on)</option>
+                                      <option value="off">关闭 (off)</option>
+                                    </select>
+                                  </label>
+                                {/if}
+                                <label class="mc-param-field">
+                                  <span class="mc-lbl-row">
+                                    进程优先级
+                                    <span
+                                      class="help-tip"
+                                      data-tip="llama-server 线程调度优先级 (--prio)：正常(0) / 高于正常(1) / 高(2)。"
+                                      >?</span
+                                    >
+                                  </span>
+                                  <select
+                                    value={String(m.params.prio ?? 0)}
+                                    onchange={(e) => {
+                                      m.params.prio = Number((e.currentTarget as HTMLSelectElement).value) || 0;
+                                      handleSaveModelParams(m);
+                                    }}
+                                  >
+                                    <option value="-1">低 (-1)</option>
+                                    <option value="0">正常 (0)</option>
+                                    <option value="1">中 (1)</option>
+                                    <option value="2">高 (2)</option>
+                                    <option value="3">实时 (3)</option>
+                                  </select>
+                                </label>
+                              </div>
+                            {:else}
+                              <div class="mc-adv-grid secondary-row">
+                                <label class="mc-param-field">
+                                  <span class="mc-lbl-row">
+                                    进程优先级
+                                    <span
+                                      class="help-tip"
+                                      data-tip="llama-server 线程调度优先级 (--prio)：正常(0) / 中(1) / 高(2)。"
+                                      >?</span
+                                    >
+                                  </span>
+                                  <select
+                                    value={String(m.params.prio ?? 0)}
+                                    onchange={(e) => {
+                                      m.params.prio = Number((e.currentTarget as HTMLSelectElement).value) || 0;
+                                      handleSaveModelParams(m);
+                                    }}
+                                  >
+                                    <option value="-1">低 (-1)</option>
+                                    <option value="0">正常 (0)</option>
+                                    <option value="1">中 (1)</option>
+                                    <option value="2">高 (2)</option>
+                                    <option value="3">实时 (3)</option>
+                                  </select>
+                                </label>
+                              </div>
+                            {/if}
                           </div>
 
                           <div class="mc-adv-row2">
@@ -1924,14 +2342,14 @@
                                 启动参数
                                 <span
                                   class="help-tip"
-                                  data-tip="附加给 llama-server 的自定义命令行参数（如 --threads 8 --flash-attn），仅对当前模型生效。"
+                                  data-tip="附加给 llama-server 的自定义命令行参数（如 --temp 1.0 --top-p 0.95 --no-mmap），会覆盖同名开关，仅对当前模型生效。"
                                   >?</span
                                 >
                               </span>
                               <input
                                 bind:value={m.params.extra_args}
                                 onchange={() => handleSaveModelParams(m)}
-                                placeholder="可选，如 --threads 8"
+                                placeholder="可选，如 --temp 1.0 --top-p 0.95 --top-k 20"
                               />
                             </label>
                             <label class="mc-param-field port-col">
@@ -3775,6 +4193,34 @@
     display: grid;
     grid-template-columns: repeat(5, minmax(0, 1fr));
     gap: 8px 10px;
+  }
+  .mc-adv-grid.secondary-row {
+    margin-top: 8px;
+  }
+  .mc-adv-subpanel {
+    padding: 9px 11px 10px;
+    border-radius: 8px;
+    border: 1px solid var(--border);
+    background: color-mix(in srgb, var(--panel) 72%, transparent);
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+  }
+  .mc-subpanel-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .mc-subpanel-title {
+    font-size: 11.5px;
+    font-weight: 600;
+    color: var(--fg);
+  }
+  .preset-btn {
+    font-size: 11px;
+    padding: 2px 8px;
+    height: 22px;
   }
   .mc-adv-row2 {
     display: flex;

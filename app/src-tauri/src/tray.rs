@@ -65,8 +65,12 @@ pub fn setup(app: &AppHandle) -> tauri::Result<()> {
             }
         })
         .on_tray_icon_event(|tray, e| {
-            if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = e {
-                crate::actions::trigger(tray.app_handle(), "launcher");
+            match e {
+                TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. }
+                | TrayIconEvent::DoubleClick { button: MouseButton::Left, .. } => {
+                    crate::actions::trigger(tray.app_handle(), "launcher");
+                }
+                _ => {}
             }
         })
         .build(app)?;

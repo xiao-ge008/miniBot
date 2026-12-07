@@ -20,12 +20,37 @@ chrome.runtime.onInstalled.addListener(() => {
   });
 });
 
+// 右键菜单可能作用于插件更新前就打开的旧标签页，此时 content script 尚未存在。
+// 先尝试补注入，再发送消息，避免直接触发 “Receiving end does not exist”。
+async function ensureContentScript(tabId) {
+  try {
+    await chrome.tabs.sendMessage(tabId, { action: "PING" });
+    return true;
+  } catch (_) {
+    try {
+      await chrome.scripting.executeScript({
+        target: { tabId },
+        files: ["libs/readability.js", "libs/turndown.js", "content.js"]
+      });
+      return true;
+    } catch (err) {
+      console.warn("[miniBot Background] 当前页面不允许注入采集脚本:", err);
+      return false;
+    }
+  }
+}
+
 // 处理右键菜单点击
 chrome.contextMenus.onClicked.addListener(async (info, tab) => {
   if (!tab || !tab.id) return;
 
   if (info.menuItemId === "minibot-save-page" || info.menuItemId === "minibot-summarize-page") {
     try {
+      const ready = await ensureContentScript(tab.id);
+      if (!ready) {
+        console.warn("[miniBot Background] 跳过不可注入页面", tab.url || "");
+        return;
+      }
       await chrome.tabs.sendMessage(tab.id, {
         action: info.menuItemId === "minibot-save-page" ? "EXTRACT_AND_SAVE" : "EXTRACT_AND_SUMMARIZE"
       });

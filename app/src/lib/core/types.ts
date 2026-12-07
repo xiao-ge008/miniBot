@@ -100,8 +100,21 @@ export interface ModelParams {
   ctx: number;
   ngl: number;
   kv_quant: string;
+  kv_quant_v?: string;
   reasoning_effort: ReasoningEffort;
   idle_secs: number;
+  threads?: number;
+  threads_batch?: number;
+  batch_size?: number;
+  ubatch_size?: number;
+  flash_attn?: 'auto' | 'on' | 'off';
+  prio?: number;
+  moe_mode?: 'auto' | 'cpu_layers' | 'cpu_all';
+  moe_cpu_layers?: number;
+  moe_cache_mib?: number;
+  fit_mode?: 'auto' | 'on' | 'off';
+  spec_type?: 'none' | 'draft-mtp' | 'ngram-simple' | 'ngram-cache' | 'ngram-mod';
+  spec_draft_n_max?: number;
   extra_args: string;
 }
 
@@ -157,9 +170,22 @@ export interface Settings {
     ctx: number;
     ngl?: number;
     kv_quant?: string;
+    kv_quant_v?: string;
     reasoning_effort?: ReasoningEffort;
     idle_secs: number;
     required_vram_mb: number;
+    threads?: number;
+    threads_batch?: number;
+    batch_size?: number;
+    ubatch_size?: number;
+    flash_attn?: 'auto' | 'on' | 'off';
+    prio?: number;
+    moe_mode?: 'auto' | 'cpu_layers' | 'cpu_all';
+    moe_cpu_layers?: number;
+    moe_cache_mib?: number;
+    fit_mode?: 'auto' | 'on' | 'off';
+    spec_type?: 'none' | 'draft-mtp' | 'ngram-simple' | 'ngram-cache' | 'ngram-mod';
+    spec_draft_n_max?: number;
     extra_args: string;
     model_params?: Record<string, ModelParams>;
     custom_models?: CustomLocalModel[];

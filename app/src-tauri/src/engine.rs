@@ -467,6 +467,26 @@ fn detect_engine_backend(engine_dir: &Path) -> String {
 }
 
 /// 递归扫描目录（最多 max_depth 层子目录）下的所有 .gguf 文件
+fn is_secondary_gguf_split(lower_name: &str) -> bool {
+    let Some(stem) = lower_name.strip_suffix(".gguf") else {
+        return false;
+    };
+    // 匹配标准 llama.cpp 分片命名 `-00002-of-00002`，仅屏蔽第 2 及后续分片，保留第 1 分片作为加载入口
+    let bytes = stem.as_bytes();
+    if bytes.len() < 15 {
+        return false;
+    }
+    let tail = &bytes[bytes.len() - 15..];
+    if tail[0] != b'-' || &tail[6..10] != b"-of-" {
+        return false;
+    }
+    let idx = &tail[1..6];
+    let total = &tail[10..15];
+    idx.iter().all(|b| b.is_ascii_digit())
+        && total.iter().all(|b| b.is_ascii_digit())
+        && idx != b"00001"
+}
+
 fn scan_gguf_files(dir: &Path, max_depth: usize) -> Vec<PathBuf> {
     let mut out = Vec::new();
     fn walk(cur: &Path, depth: usize, max_depth: usize, out: &mut Vec<PathBuf>) {
@@ -547,16 +567,26 @@ pub fn clean_model_display_name(stem: &str) -> String {
 }
 
 fn apply_params_to_llm(llm: &mut crate::settings::LlmSettings, params: &crate::settings::ModelParams) {
-    llm.ctx = params.ctx.max(2048);
-    llm.ngl = params.ngl.clamp(0, 999);
-    llm.kv_quant = if params.kv_quant.trim().is_empty() {
-        "q8_0".into()
-    } else {
-        params.kv_quant.clone()
-    };
-    llm.reasoning_effort = crate::settings::normalize_reasoning_effort(&params.reasoning_effort);
-    llm.idle_secs = params.idle_secs.max(30);
-    llm.extra_args = params.extra_args.clone();
+    let p = params.sanitized();
+    llm.ctx = p.ctx;
+    llm.ngl = p.ngl;
+    llm.kv_quant = p.kv_quant;
+    llm.kv_quant_v = p.kv_quant_v;
+    llm.reasoning_effort = p.reasoning_effort;
+    llm.idle_secs = p.idle_secs;
+    llm.threads = p.threads;
+    llm.threads_batch = p.threads_batch;
+    llm.batch_size = p.batch_size;
+    llm.ubatch_size = p.ubatch_size;
+    llm.flash_attn = p.flash_attn;
+    llm.prio = p.prio;
+    llm.moe_mode = p.moe_mode;
+    llm.moe_cpu_layers = p.moe_cpu_layers;
+    llm.moe_cache_mib = p.moe_cache_mib;
+    llm.fit_mode = p.fit_mode;
+    llm.spec_type = p.spec_type;
+    llm.spec_draft_n_max = p.spec_draft_n_max;
+    llm.extra_args = p.extra_args;
 }
 
 pub async fn get_overview(app: &AppHandle) -> EngineOverview {
@@ -831,18 +861,7 @@ pub async fn update_model_params(
 ) -> anyhow::Result<EngineOverview> {
     let st = app.state::<crate::AppState>();
     let mut s = st.settings.get();
-    let clean_params = crate::settings::ModelParams {
-        ctx: params.ctx.max(2048),
-        ngl: params.ngl.clamp(0, 999),
-        kv_quant: if params.kv_quant.trim().is_empty() {
-            "q8_0".into()
-        } else {
-            params.kv_quant.trim().to_lowercase()
-        },
-        reasoning_effort: crate::settings::normalize_reasoning_effort(&params.reasoning_effort),
-        idle_secs: params.idle_secs.max(30),
-        extra_args: params.extra_args.trim().to_string(),
-    };
+    let clean_params = params.sanitized();
     s.llm.model_params.insert(model_id.clone(), clean_params.clone());
     if let Some(cm) = s.llm.custom_models.iter_mut().find(|m| m.id == model_id) {
         cm.params = clean_params.clone();
@@ -859,6 +878,19 @@ pub async fn update_model_params(
         need_restart = s.llm.ctx != clean_params.ctx
             || s.llm.ngl != clean_params.ngl
             || s.llm.kv_quant != clean_params.kv_quant
+            || s.llm.kv_quant_v != clean_params.kv_quant_v
+            || s.llm.threads != clean_params.threads
+            || s.llm.threads_batch != clean_params.threads_batch
+            || s.llm.batch_size != clean_params.batch_size
+            || s.llm.ubatch_size != clean_params.ubatch_size
+            || s.llm.flash_attn != clean_params.flash_attn
+            || s.llm.prio != clean_params.prio
+            || s.llm.moe_mode != clean_params.moe_mode
+            || s.llm.moe_cpu_layers != clean_params.moe_cpu_layers
+            || s.llm.moe_cache_mib != clean_params.moe_cache_mib
+            || s.llm.fit_mode != clean_params.fit_mode
+            || s.llm.spec_type != clean_params.spec_type
+            || s.llm.spec_draft_n_max != clean_params.spec_draft_n_max
             || s.llm.extra_args != clean_params.extra_args;
         apply_params_to_llm(&mut s.llm, &clean_params);
     }
@@ -907,7 +939,7 @@ pub fn scan_custom_folder_dialog(initial_dir: &str) -> Option<ScannedFolderResul
         };
         if lower.contains("mmproj") {
             mmprojs.push(item);
-        } else {
+        } else if !is_secondary_gguf_split(&lower) {
             models.push(item);
         }
     }
@@ -1987,4 +2019,17 @@ pub async fn download_engine(
     });
 
     Ok(get_overview(app).await)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_secondary_gguf_split;
+
+    #[test]
+    fn secondary_gguf_split_detection() {
+        assert!(!is_secondary_gguf_split("qwen4-35b-a3b-iq3_s-00001-of-00002.gguf"));
+        assert!(is_secondary_gguf_split("qwen4-35b-a3b-iq3_s-00002-of-00002.gguf"));
+        assert!(is_secondary_gguf_split("model-00003-of-00004.gguf"));
+        assert!(!is_secondary_gguf_split("qwen3.8-27b.gguf"));
+    }
 }

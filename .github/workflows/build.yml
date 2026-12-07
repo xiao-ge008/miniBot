@@ -167,13 +167,11 @@ jobs:
           body: |
             ## miniBot ${{ steps.get_version.outputs.tag }} 官方安装包与浏览器插件
             ### 本次更新
-            - 优化划词提示过滤，减少短文本、重复字符等低信息内容触发。
-            - 缩短本地模型默认闲置释放时间，并修复模型请求与闲置释放之间的并发竞争；知识库重排模型也会在闲置后退出。
-            - 优化启动流程，将非必要窗口预创建与 LocalSend 设备扫描延迟到需要时执行。
-            - 修复部分 Windows 设备 AI 聊天启动白屏：聊天记录或状态初始化失败不再阻断首屏显示。
-            - 改善 Windows 截图光标冻结：窗口兼容样式在显示前应用，默认隐藏可能冻结的系统光标并使用软件十字光标，F8 可切换。
-            - 修复 macOS 截图权限未授予时出现空白截图的问题，明确提示授权并取消当前截图。
-            - 修复 macOS 无边框 AI 聊天窗口标题栏拖动。
+            - 修复随电脑开机自启（`--autostart` / `--silent`）时主窗口自动弹出的问题，改为静默驻留系统托盘，支持托盘左键单击/双击或点击桌面图标按需唤醒，并完善主窗口关闭即隐藏到托盘逻辑。
+            - 修复模型显存超限让道时的状态竞态 Bug：先更新 `Yielded` 状态再中断请求，确保前端正常显示显存占用提醒，不再静默吞错；当本地推理引擎未返回内容即异常退出时直接报错并附带日志尾部。
+            - 扩展本地模型「高级设置」：新增 MoE 专家内存分流（`--n-cpu-moe` / `--cpu-moe` / `--moe-cache-mib`）、MTP / N-gram 投机解码（`--spec-type` / `--spec-draft-n-max`）、Flash Attention（`-fa`）、推理与批处理线程（`-t` / `-tb`）、批大小（`-b` / `-ub`）、独立 KV K/V 量化、进程优先级与显存自动适配（`-fit`），并提供「16G MoE+MTP 推荐」一键预设。
+            - 优化自定义本地模型文件夹扫描：自动屏蔽 `-00002-of-*` 等次级分片文件，避免误选分片作为主模型入口。
+            - 优化浏览器插件：为历史已打开标签页补充内容脚本自动补注入与存活探测，修复右键采集偶发 “Receiving end does not exist” 的问题。
 
             - **Windows (x64)**: 下载 `miniBot_${{ steps.get_version.outputs.version }}_x64-setup.exe`
             - **macOS (Apple Silicon)**: 下载 `miniBot_${{ steps.get_version.outputs.version }}_aarch64.dmg`

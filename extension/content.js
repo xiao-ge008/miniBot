@@ -326,6 +326,7 @@
   }
 
   chrome.runtime.onMessage.addListener(async (msg) => {
+    if (msg.action === "PING") return;
     if (msg.action === "EXTRACT_AND_SAVE") {
       const data = await extractPageArticle();
       if (!data) return;

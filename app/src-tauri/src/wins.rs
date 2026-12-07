@@ -89,6 +89,11 @@ fn prevent_destroy_on_close(w: &WebviewWindow) {
     });
 }
 
+/// 为配置预创建的 launcher 窗口绑定关闭即隐藏托盘处理器
+pub fn attach_launcher_close_handler(w: &WebviewWindow) {
+    prevent_destroy_on_close(w);
+}
+
 fn build_tip(app: &AppHandle) -> tauri::Result<WebviewWindow> {
     let w = builder(app, "tip", "tip")
         .title("miniBot Tip")
@@ -555,7 +560,8 @@ pub fn open_launcher(app: &AppHandle) {
     run_win_task(app, move |app2| {
         let Some(w) = get_or_build(&app2, "launcher") else { return };
         if let Ok(mut url) = w.url() {
-            if url.path() != "/launcher" {
+            let p = url.path();
+            if p != "/launcher" && p != "/index.html" && p != "/" {
                 url.set_path("/launcher");
                 let _ = w.navigate(url);
             }

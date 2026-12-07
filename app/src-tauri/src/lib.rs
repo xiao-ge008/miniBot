@@ -93,6 +93,9 @@ pub fn extract_edit_path(args: &[String]) -> Option<String> {
 pub fn run() {
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+            if args.iter().any(|a| a == "--autostart" || a == "--silent" || a == "--minimized") {
+                return;
+            }
             if let Some(edit_path) = extract_edit_path(&args) {
                 wins::open_doc_editor(app, Some(edit_path), None);
                 return;
@@ -166,11 +169,17 @@ pub fn run() {
             // 确保提示词模板目录及默认 .md 提示词文件就位
             let _ = kb::ensure_prompts_dir(&handle);
 
+            if let Some(w) = handle.get_webview_window("launcher") {
+                wins::attach_launcher_close_handler(&w);
+            }
+
             // 若通过命令行或右键菜单传入 --edit 或直接打开 Markdown 文件
             let cli_args: Vec<String> = std::env::args().collect();
             let edit_target = extract_edit_path(&cli_args);
             let ls_paths = localsend::extract_cli_paths(&cli_args);
-            let is_autostart = cli_args.iter().any(|a| a == "--autostart" || a == "--silent");
+            let is_autostart = cli_args
+                .iter()
+                .any(|a| a == "--autostart" || a == "--silent" || a == "--minimized");
             if !is_autostart {
                 winutil::refresh_shell_icon_cache();
             }
@@ -185,6 +194,11 @@ pub fn run() {
                 p.kind = payload::PayloadKind::File;
                 p.meta = serde_json::json!({ "files": ls_paths });
                 wins::open_localsend(&handle, p);
+            } else if opens_launcher {
+                // 手动点击图标启动时打开 AI 聊天主窗口；随电脑自启 (--autostart) 保持静默驻留托盘
+                wins::open_launcher(&handle);
+            } else if let Some(w) = handle.get_webview_window("launcher") {
+                let _ = w.hide();
             }
 
             // 划词/截图临时历史清理（默认保留一个月 30 天，不影响永久 AI 聊天记录）：启动时一次，之后每 24 小时

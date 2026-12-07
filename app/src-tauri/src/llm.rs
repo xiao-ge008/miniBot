@@ -431,10 +431,70 @@ impl LlmManager {
             "--no-webui".into(),
         ];
 
-        // 根据该模型配置的 KV Cache 量化精度传参（默认 q8_0）
-        let kv_q = cfg.kv_quant.trim().to_lowercase();
-        if (has_cuda || has_vulkan || has_metal) && (kv_q == "q8_0" || kv_q == "q4_0") {
-            args.extend(["-ctk".into(), kv_q.clone(), "-ctv".into(), kv_q]);
+        let extra_args = cfg.extra_args.split_whitespace().map(String::from).collect::<Vec<_>>();
+        let has_flag = |flags: &[&str]| -> bool {
+            extra_args.iter().any(|arg| flags.iter().any(|f| arg == f))
+        };
+
+        // 根据该模型配置的 KV Cache K/V 量化精度传参（默认 q8_0）
+        if (has_cuda || has_vulkan || has_metal) && !has_flag(&["-ctk", "--cache-type-k"]) {
+            let kv_k = crate::settings::normalize_kv_quant(&cfg.kv_quant, false);
+            args.extend(["-ctk".into(), kv_k.clone()]);
+            if !has_flag(&["-ctv", "--cache-type-v"]) {
+                let kv_v = crate::settings::normalize_kv_quant(&cfg.kv_quant_v, true);
+                let effective_v = if kv_v.is_empty() { kv_k } else { kv_v };
+                args.extend(["-ctv".into(), effective_v]);
+            }
+        }
+
+        if cfg.threads > 0 && !has_flag(&["-t", "--threads"]) {
+            args.extend(["-t".into(), cfg.threads.to_string()]);
+        }
+        if cfg.threads_batch > 0 && !has_flag(&["-tb", "--threads-batch"]) {
+            args.extend(["-tb".into(), cfg.threads_batch.to_string()]);
+        }
+        if cfg.batch_size > 0 && !has_flag(&["-b", "--batch-size"]) {
+            args.extend(["-b".into(), cfg.batch_size.to_string()]);
+        }
+        if cfg.ubatch_size > 0 && !has_flag(&["-ub", "--ubatch-size"]) {
+            args.extend(["-ub".into(), cfg.ubatch_size.to_string()]);
+        }
+        let fa = cfg.flash_attn.trim().to_lowercase();
+        if (fa == "on" || fa == "off") && !has_flag(&["-fa", "--flash-attn"]) {
+            args.extend(["-fa".into(), fa]);
+        }
+        if cfg.prio != 0 && !has_flag(&["--prio"]) {
+            args.extend(["--prio".into(), cfg.prio.clamp(-1, 3).to_string()]);
+        }
+
+        // MoE 专家权重分流与显存缓存
+        if !has_flag(&["-cmoe", "--cpu-moe", "-ncmoe", "--n-cpu-moe"]) {
+            match cfg.moe_mode.trim().to_lowercase().as_str() {
+                "cpu_all" => args.push("--cpu-moe".into()),
+                "cpu_layers" => {
+                    let layers = if cfg.moe_cpu_layers == 0 { 20 } else { cfg.moe_cpu_layers.clamp(1, 256) };
+                    args.extend(["--n-cpu-moe".into(), layers.to_string()]);
+                }
+                _ => {}
+            }
+        }
+        if cfg.moe_cache_mib > 0 && !has_flag(&["--moe-cache-mib"]) {
+            args.extend(["--moe-cache-mib".into(), cfg.moe_cache_mib.to_string()]);
+        }
+
+        // GPU 显存自动适配 (-fit)
+        let fit = cfg.fit_mode.trim().to_lowercase();
+        if (fit == "on" || fit == "off") && !has_flag(&["-fit", "--fit"]) {
+            args.extend(["-fit".into(), fit]);
+        }
+
+        // 投机解码 / MTP (--spec-type / --spec-draft-n-max)
+        let spec = cfg.spec_type.trim().to_lowercase();
+        if !spec.is_empty() && spec != "none" && !has_flag(&["--spec-type"]) {
+            args.extend(["--spec-type".into(), spec]);
+            if cfg.spec_draft_n_max > 0 && !has_flag(&["--spec-draft-n-max"]) {
+                args.extend(["--spec-draft-n-max".into(), cfg.spec_draft_n_max.to_string()]);
+            }
         }
 
         if !cfg.mmproj_path.is_empty() && std::path::Path::new(&cfg.mmproj_path).exists() {
@@ -444,12 +504,11 @@ impl LlmManager {
 
         // 统一启用 llama.cpp 的 Jinja 聊天模板引擎。不同模型的模板由 GGUF 元数据决定，
         // 不按模型文件名写死；如遇特殊模型需要关闭，可在该模型的额外参数中传 --no-jinja。
-        let extra_args = cfg.extra_args.split_whitespace().map(String::from).collect::<Vec<_>>();
-        if !extra_args.iter().any(|arg| arg == "--no-jinja" || arg == "--jinja") {
+        if !has_flag(&["--no-jinja", "--jinja"]) {
             args.push("--jinja".into());
         }
         if cfg.reasoning_effort.trim() != "off"
-            && !extra_args.iter().any(|arg| arg == "--reasoning-preserve" || arg == "--no-reasoning-preserve")
+            && !has_flag(&["--reasoning-preserve", "--no-reasoning-preserve"])
         {
             args.push("--reasoning-preserve".into());
         }
@@ -518,12 +577,12 @@ impl LlmManager {
 
     /// 释放模型（结束进程，显存全部归还）
     pub async fn release(&self, app: &AppHandle, status: Status, reason: &str) {
-        // 取消进行中的请求
+        // 先更新状态再置取消标志与 kill，避免并发流式请求在状态变为 Yielded 前误返回 Cancelled
+        self.set_status(app, status, reason);
         for f in self.cancels.lock().unwrap().values() {
             f.store(true, Ordering::SeqCst);
         }
         self.kill().await;
-        self.set_status(app, status, reason);
     }
 
     /// 后台守护：显存超 15GB 强制释放让道（即使正在使用中） + 闲置释放 + 进程异常检测
@@ -1140,9 +1199,33 @@ impl LlmManager {
             }
             self.touch();
         }
-        // 流在未收到 [DONE] 时提前断开（如 llama-server 因显存超 15GB 被 kill）
+        // 流在未收到 [DONE] 时提前断开（如 llama-server 因显存超 15GB 被 kill 或进程异常退出）
         if let Some(ye) = self.yield_error(required_mb) {
             return Err(ye);
+        }
+        if full.trim().is_empty() {
+            let alive = self.is_alive().await;
+            let detail = if !alive {
+                let log_path = app.path().app_log_dir().unwrap_or_default().join("engine.log");
+                let tail = std::fs::read_to_string(&log_path).unwrap_or_default();
+                let tail: String = tail
+                    .lines()
+                    .rev()
+                    .take(6)
+                    .collect::<Vec<_>>()
+                    .into_iter()
+                    .rev()
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                if tail.is_empty() {
+                    "本地推理引擎意外退出且未生成任何内容（若为大模型或 MoE 模型，请检查显存占用或补充 --n-cpu-moe 参数）".to_string()
+                } else {
+                    format!("本地推理引擎意外退出且未生成任何内容：\n{tail}")
+                }
+            } else {
+                "推理服务未返回任何有效内容（请检查模型模板、思考等级或额外参数设置）".to_string()
+            };
+            return Err(LlmError::Other { message: detail });
         }
         if in_reasoning {
             full.push_str("</think>\n\n");

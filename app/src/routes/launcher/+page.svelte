@@ -971,6 +971,11 @@
 
   onMount(() => {
     openedAt = Date.now();
+    void tick().then(() => {
+      requestAnimationFrame(() => {
+        void ipc.launcherReady().catch(() => {});
+      });
+    });
     void syncModelReasoningEffort();
     void loadSessions(true).catch((error: unknown) => {
       console.error('加载聊天会话失败', error);

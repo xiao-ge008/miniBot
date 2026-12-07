@@ -5,6 +5,26 @@ use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, WebviewUrl, WebviewWi
 
 pub const EVT_PAYLOAD: &str = "minibot://payload";
 static RETURN_TO_CHAT: AtomicBool = AtomicBool::new(false);
+static SHOW_LAUNCHER_ON_READY: AtomicBool = AtomicBool::new(false);
+
+pub fn set_show_launcher_on_ready(show: bool) {
+    SHOW_LAUNCHER_ON_READY.store(show, Ordering::SeqCst);
+}
+
+pub fn try_reveal_launcher_on_ready(app: &AppHandle) {
+    if !SHOW_LAUNCHER_ON_READY.swap(false, Ordering::SeqCst) {
+        return;
+    }
+    let app2 = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        if let Some(w) = app2.get_webview_window("launcher") {
+            let _ = w.unminimize();
+            let _ = w.show();
+            let _ = w.set_focus();
+            crate::winutil::activate_hwnd(hwnd_of(&w));
+        }
+    });
+}
 
 pub fn hwnd_of(w: &WebviewWindow) -> isize {
     #[cfg(windows)]
@@ -231,17 +251,6 @@ pub fn get_or_build(app: &AppHandle, label: &str) -> Option<WebviewWindow> {
         _ => return None,
     };
     r.map_err(|e| crate::log_msg(app, format!("[wins] 创建 {label} 失败：{e}"))).ok()
-}
-
-/// 普通启动时预热高频 Tip；其他窗口由首次使用路径按需创建。
-pub fn prewarm_tip(app: &AppHandle) {
-    run_win_task(app, move |app| {
-        if app.get_webview_window("tip").is_none() {
-            if let Err(e) = build_tip(&app) {
-                crate::log_msg(&app, format!("[setup] Tip window prewarm failed: {e}"));
-            }
-        }
-    });
 }
 
 /// 把窗口放到光标附近并限制在当前显示器内（兼容 Windows 物理像素与 macOS Retina 逻辑点坐标）
@@ -557,8 +566,8 @@ pub fn open_result(app: &AppHandle, p: Payload) {
 }
 
 pub fn open_launcher(app: &AppHandle) {
-    run_win_task(app, move |app2| {
-        let Some(w) = get_or_build(&app2, "launcher") else { return };
+    SHOW_LAUNCHER_ON_READY.store(false, Ordering::SeqCst);
+    let present_and_show = |app2: &AppHandle, w: WebviewWindow| {
         if let Ok(mut url) = w.url() {
             let p = url.path();
             if p != "/launcher" && p != "/index.html" && p != "/" {
@@ -570,18 +579,27 @@ pub fn open_launcher(app: &AppHandle) {
         let hwnd = crate::winutil::foreground_hwnd();
         let src = crate::winutil::foreground_process();
         let p = Payload::text(String::new(), Origin::Launcher, src, hwnd);
-        deliver(&app2, "launcher", p);
+        deliver(app2, "launcher", p);
         let _ = w.unminimize();
         let _ = w.show();
         let _ = w.set_focus();
-        let h = hwnd_of(&w);
-        crate::winutil::focus_hwnd(h);
-        #[cfg(windows)]
-        {
-            let _ = app2.run_on_main_thread(move || {
-                crate::winutil::focus_hwnd(h);
-            });
-        }
+        crate::winutil::activate_hwnd(hwnd_of(&w));
+    };
+
+    if let Some(w) = app.get_webview_window("launcher") {
+        let app2 = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            present_and_show(&app2, w);
+        });
+        return;
+    }
+
+    run_win_task(app, move |app2| {
+        let Some(w) = get_or_build(&app2, "launcher") else { return };
+        let app3 = app2.clone();
+        let _ = app2.run_on_main_thread(move || {
+            present_and_show(&app3, w);
+        });
     });
 }
 
@@ -688,17 +706,20 @@ pub fn open_page(app: &AppHandle, route: &str, title: &str) {
     run_win_task(app, move |app2| {
         if matches!(route.as_str(), "settings" | "history") {
             let Some(w) = get_or_build(&app2, "launcher") else { return };
-            if let Ok(mut url) = w.url() {
-                url.set_path(&format!("/{route}"));
-                let _ = w.navigate(url);
-            }
-            let window_title = format!("miniBot · {title}");
-            let _ = w.set_title(&window_title);
-            let _ = w.unminimize();
-            let _ = w.show();
-            let _ = w.set_focus();
-            let h = hwnd_of(&w);
-            crate::winutil::focus_hwnd(h);
+            let app3 = app2.clone();
+            let _ = app2.run_on_main_thread(move || {
+                if let Ok(mut url) = w.url() {
+                    url.set_path(&format!("/{route}"));
+                    let _ = w.navigate(url);
+                }
+                let window_title = format!("miniBot · {title}");
+                let _ = w.set_title(&window_title);
+                let _ = w.unminimize();
+                let _ = w.show();
+                let _ = w.set_focus();
+                crate::winutil::activate_hwnd(hwnd_of(&w));
+                let _ = app3;
+            });
             return;
         }
         if let Some(chat_win) = app2.get_webview_window("launcher") {

@@ -184,9 +184,6 @@ pub fn run() {
                 winutil::refresh_shell_icon_cache();
             }
             let opens_launcher = edit_target.is_none() && ls_paths.is_empty() && !is_autostart;
-            if opens_launcher {
-                wins::prewarm_tip(&handle);
-            }
             if let Some(target) = edit_target {
                 wins::open_doc_editor(&handle, Some(target), None);
             } else if !ls_paths.is_empty() {
@@ -195,9 +192,15 @@ pub fn run() {
                 p.meta = serde_json::json!({ "files": ls_paths });
                 wins::open_localsend(&handle, p);
             } else if opens_launcher {
-                // 手动点击图标启动时打开 AI 聊天主窗口；随电脑自启 (--autostart) 保持静默驻留托盘
-                wins::open_launcher(&handle);
+                // 等待前端 /launcher 首屏挂载完成后再在主线程展示主窗口，避免 WebView2 尚未渲染完成就 show 导致白屏
+                wins::set_show_launcher_on_ready(true);
+                let h_fallback = handle.clone();
+                tauri::async_runtime::spawn(async move {
+                    tokio::time::sleep(Duration::from_millis(1800)).await;
+                    wins::try_reveal_launcher_on_ready(&h_fallback);
+                });
             } else if let Some(w) = handle.get_webview_window("launcher") {
+                wins::set_show_launcher_on_ready(false);
                 let _ = w.hide();
             }
 
@@ -227,6 +230,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             commands::take_payload,
+            commands::launcher_ready,
             commands::hide_self,
             commands::minimize_self,
             commands::open_result,

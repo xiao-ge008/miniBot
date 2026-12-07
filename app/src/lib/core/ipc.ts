@@ -146,6 +146,7 @@ function renderClipPrompt(body: string, clipText: string, sourceApp?: string | n
 
 export const ipc = {
   takePayload: () => invoke<Payload | null>('take_payload'),
+  launcherReady: () => invoke<void>('launcher_ready'),
   hideSelf: () => invoke<void>('hide_self'),
   minimizeSelf: () => invoke<void>('minimize_self'),
   openResult: (payload: Payload) => invoke<void>('open_result', { payload }),

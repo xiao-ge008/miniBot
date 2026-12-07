@@ -12,6 +12,16 @@ on:
       - main
       - master
   workflow_dispatch:
+    inputs:
+      target:
+        description: 'Build target platforms'
+        required: false
+        default: 'all'
+        type: choice
+        options:
+          - all
+          - win-only
+          - mac-only
 
 permissions:
   contents: write
@@ -21,21 +31,34 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  resolve-matrix:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.set.outputs.matrix }}
+    steps:
+      - id: set
+        shell: bash
+        env:
+          MSG: ${{ github.event.head_commit.message || '' }}
+          INPUT_TARGET: ${{ inputs.target || 'all' }}
+        run: |
+          WIN='{"name":"Windows-x64","os":"windows-latest","artifact_name":"miniBot-Windows-x64-Installer","bundle_path":"app/src-tauri/target/release/bundle/nsis/*.exe"}'
+          MAC='{"name":"macOS-Apple-Silicon","os":"macos-latest","artifact_name":"miniBot-macOS-arm64-Installer","bundle_path":"app/src-tauri/target/release/bundle/dmg/*.dmg"}'
+          if [[ "$INPUT_TARGET" == "win-only" ]] || [[ "$MSG" == *"[win-only]"* ]]; then
+            echo "matrix={\"include\":[$WIN]}" >> "$GITHUB_OUTPUT"
+          elif [[ "$INPUT_TARGET" == "mac-only" ]] || [[ "$MSG" == *"[mac-only]"* ]]; then
+            echo "matrix={\"include\":[$MAC]}" >> "$GITHUB_OUTPUT"
+          else
+            echo "matrix={\"include\":[$WIN,$MAC]}" >> "$GITHUB_OUTPUT"
+          fi
+
   build-tauri:
+    needs: resolve-matrix
     name: Build (${{ matrix.name }})
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - name: Windows-x64
-            os: windows-latest
-            artifact_name: miniBot-Windows-x64-Installer
-            bundle_path: app/src-tauri/target/release/bundle/nsis/*.exe
-          - name: macOS-Apple-Silicon
-            os: macos-latest
-            artifact_name: miniBot-macOS-arm64-Installer
-            bundle_path: app/src-tauri/target/release/bundle/dmg/*.dmg
+      matrix: ${{ fromJson(needs.resolve-matrix.outputs.matrix) }}
 
     steps:
       - name: Checkout repository
@@ -167,8 +190,9 @@ jobs:
           body: |
             ## miniBot ${{ steps.get_version.outputs.tag }} 官方安装包与浏览器插件
             ### 本次更新
-            - 修复随电脑开机自启（`--autostart` / `--silent`）时主窗口自动弹出的问题，改为静默驻留系统托盘，支持托盘左键单击/双击或点击桌面图标按需唤醒，并完善主窗口关闭即隐藏到托盘逻辑。
-            - 修复模型显存超限让道时的状态竞态 Bug：先更新 `Yielded` 状态再中断请求，确保前端正常显示显存占用提醒，不再静默吞错；当本地推理引擎未返回内容即异常退出时直接报错并附带日志尾部。
+            - 修复 Windows 启动白屏：主窗口改为等待 `/launcher` 首屏渲染就绪后再于主线程展示（不再在后台线程用 `SWP_SHOWWINDOW` 抢先显示未就绪窗口），并移除启动阶段并发预创建 Tip 窗口对 WebView2 的抢占。
+            - 保持随电脑开机自启（`--autostart` / `--silent` / `--minimized`）静默驻留系统托盘，支持托盘左键单击/双击或点击桌面图标按需唤醒。
+            - 移除 15GB 显存强杀让道限制，仅保留闲置到期后自动释放显存，避免大模型或多模态加载/推理被误中断。
             - 扩展本地模型「高级设置」：新增 MoE 专家内存分流（`--n-cpu-moe` / `--cpu-moe` / `--moe-cache-mib`）、MTP / N-gram 投机解码（`--spec-type` / `--spec-draft-n-max`）、Flash Attention（`-fa`）、推理与批处理线程（`-t` / `-tb`）、批大小（`-b` / `-ub`）、独立 KV K/V 量化、进程优先级与显存自动适配（`-fit`），并提供「16G MoE+MTP 推荐」一键预设。
             - 优化自定义本地模型文件夹扫描：自动屏蔽 `-00002-of-*` 等次级分片文件，避免误选分片作为主模型入口。
             - 优化浏览器插件：为历史已打开标签页补充内容脚本自动补注入与存活探测，修复右键采集偶发 “Receiving end does not exist” 的问题。

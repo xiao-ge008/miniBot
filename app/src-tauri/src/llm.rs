@@ -1,5 +1,5 @@
 //! 模型管家：按需启动 llama-server、闲置自动释放、显存超 15GB 自动释放让道、流式对话
-use crate::gpu::{self, GpuSnapshot};
+use crate::gpu::GpuSnapshot;
 use crate::settings::LlmSettings;
 use futures_util::StreamExt;
 use serde::Serialize;
@@ -202,8 +202,6 @@ pub struct LlmManager {
     last_used: Mutex<Option<Instant>>,
     active: AtomicUsize,
     cancels: Mutex<HashMap<String, Arc<AtomicBool>>>,
-    /// 最近一次因显存超限（>=15GB）触发自动让道时的显卡快照，供被中断的流式请求返回 GpuBusy
-    yielded_snapshot: Mutex<Option<GpuSnapshot>>,
 }
 
 /// 探测指定端口的本地推理服务是否已在健康运行
@@ -271,22 +269,7 @@ impl LlmManager {
         self.emit_status(app, reason);
     }
 
-    /// 若当前处于因显存超 15GB 触发的 Yielded 状态，构造 GpuBusy 错误以通知前端提示繁忙
-    fn yield_error(&self, required_mb: u64) -> Option<LlmError> {
-        if self.status() == Status::Yielded {
-            let snapshot = self
-                .yielded_snapshot
-                .lock()
-                .unwrap()
-                .clone()
-                .unwrap_or_else(gpu::snapshot);
-            Some(LlmError::GpuBusy { snapshot, required_mb })
-        } else {
-            None
-        }
-    }
-
-    /// 预热：截图热键按下时调用，静默尝试加载（开启云端 API 或显卡忙则直接返回）
+    /// 预热：截图热键按下时调用，静默尝试加载（开启云端 API 则直接返回）
     pub async fn prewarm(&self, app: &AppHandle) {
         if app.state::<crate::AppState>().settings.get().llm.api_enabled {
             return;
@@ -294,8 +277,8 @@ impl LlmManager {
         let _ = self.ensure_ready(app, false).await;
     }
 
-    /// 确保模型就绪；force=true 时跳过显卡检查
-    pub async fn ensure_ready(&self, app: &AppHandle, force: bool) -> Result<(), LlmError> {
+    /// 确保模型就绪
+    pub async fn ensure_ready(&self, app: &AppHandle, _force: bool) -> Result<(), LlmError> {
         if self.is_alive().await && self.status() == Status::Ready {
             self.touch();
             return Ok(());
@@ -307,23 +290,12 @@ impl LlmManager {
         }
         let st = app.state::<crate::AppState>();
         let settings = st.settings.get();
-        let cfg = settings.llm.clone();
-
-        if !force {
-            let snap = gpu::snapshot();
-            let limit = gpu::yield_threshold_mb(snap.total_mb);
-            if snap.available && (snap.used_mb >= limit || snap.free_mb < cfg.required_vram_mb) {
-                return Err(LlmError::GpuBusy { snapshot: snap, required_mb: cfg.required_vram_mb });
-            }
-        }
-
-        let mut cfg = cfg;
+        let mut cfg = settings.llm.clone();
         let port = cfg.port;
         if std::net::TcpListener::bind(("127.0.0.1", port)).is_err() {
             // 1. 若当前端口已有健康运行的 llama-server，直接复用，秒级响应
             if probe_health(port).await {
                 crate::log_msg(app, format!("[llm] 端口 {port} 已有健康推理服务运行，直接复用"));
-                *self.yielded_snapshot.lock().unwrap() = None;
                 self.touch();
                 self.set_status(app, Status::Ready, "");
                 return Ok(());
@@ -341,7 +313,6 @@ impl LlmManager {
             }
         }
 
-        *self.yielded_snapshot.lock().unwrap() = None;
         self.set_status(app, Status::Loading, "");
         match self.spawn(app, &cfg).await {
             Ok(()) => {
@@ -585,7 +556,7 @@ impl LlmManager {
         self.kill().await;
     }
 
-    /// 后台守护：显存超 15GB 强制释放让道（即使正在使用中） + 闲置释放 + 进程异常检测
+    /// 后台守护：闲置自动释放显存 + 进程异常检测
     pub fn spawn_watchdog(app: AppHandle) {
         tauri::async_runtime::spawn(async move {
             let mut tick = 0u64;
@@ -601,14 +572,6 @@ impl LlmManager {
                 let settings = st.settings.get();
                 if !mgr.is_alive().await {
                     mgr.set_status(&app, Status::Released, "进程已退出");
-                    continue;
-                }
-                // 检测显存是否达到显卡极限让道阈值（动态适配大显卡，避免 27B 正常占用 16G+ 时被误杀）
-                let snap = gpu::snapshot();
-                let limit = gpu::yield_threshold_mb(snap.total_mb);
-                if snap.available && snap.used_mb >= limit {
-                    *mgr.yielded_snapshot.lock().unwrap() = Some(snap);
-                    mgr.release(&app, Status::Yielded, &format!("显存占用达到 {limit}MB 上限，已自动释放模型让道")).await;
                     continue;
                 }
                 let idle = mgr.last_used.lock().unwrap().map(|t| t.elapsed().as_secs()).unwrap_or(0);
@@ -972,7 +935,6 @@ impl LlmManager {
     ) -> Result<String, LlmError> {
         let llm_cfg = app.state::<crate::AppState>().settings.get().llm;
         let port = llm_cfg.port;
-        let required_mb = llm_cfg.required_vram_mb;
         let req_start = Instant::now();
         let mut gen_start: Option<Instant> = None;
         let mut chunk_tokens = 0u64;
@@ -1021,19 +983,11 @@ impl LlmManager {
             .await
         {
             Ok(r) => r,
-            Err(e) => {
-                if let Some(ye) = self.yield_error(required_mb) {
-                    return Err(ye);
-                }
-                return Err(e.into());
-            }
+            Err(e) => return Err(e.into()),
         };
 
         // 兼容保护：若自定义模型的 Jinja 聊天模板不支持特定思考等级（如没有 high/max）或不支持思考参数返回 400/500，自动降级重试
         if !resp.status().is_success() {
-            if let Some(ye) = self.yield_error(required_mb) {
-                return Err(ye);
-            }
             // 第一级回退：移除 reasoning_effort（保留 enable_thinking 与 budget）重试
             if body.get("reasoning_effort").is_some() {
                 if let Some(obj) = body.as_object_mut() {
@@ -1060,9 +1014,6 @@ impl LlmManager {
         }
 
         if !resp.status().is_success() {
-            if let Some(ye) = self.yield_error(required_mb) {
-                return Err(ye);
-            }
             let t = resp.text().await.unwrap_or_default();
             return Err(LlmError::Other { message: format!("推理服务返回错误：{t}") });
         }
@@ -1073,9 +1024,6 @@ impl LlmManager {
         let mut in_reasoning = false;
         while let Some(chunk) = stream.next().await {
             if cancel.load(Ordering::SeqCst) {
-                if let Some(ye) = self.yield_error(required_mb) {
-                    return Err(ye);
-                }
                 let duration_ms = req_start.elapsed().as_millis() as u64;
                 let tokens = if server_tokens > 0 { server_tokens } else { chunk_tokens };
                 if tokens > 0 {
@@ -1091,12 +1039,7 @@ impl LlmManager {
             }
             let bytes = match chunk {
                 Ok(b) => b,
-                Err(e) => {
-                    if let Some(ye) = self.yield_error(required_mb) {
-                        return Err(ye);
-                    }
-                    return Err(e.into());
-                }
+                Err(e) => return Err(e.into()),
             };
             buf.push_str(&String::from_utf8_lossy(&bytes));
             while let Some(pos) = buf.find('\n') {
@@ -1199,10 +1142,7 @@ impl LlmManager {
             }
             self.touch();
         }
-        // 流在未收到 [DONE] 时提前断开（如 llama-server 因显存超 15GB 被 kill 或进程异常退出）
-        if let Some(ye) = self.yield_error(required_mb) {
-            return Err(ye);
-        }
+        // 流在未收到 [DONE] 时提前断开
         if full.trim().is_empty() {
             let alive = self.is_alive().await;
             let detail = if !alive {

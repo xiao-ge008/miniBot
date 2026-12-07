@@ -70,6 +70,19 @@ mod imp {
         }
     }
 
+    /// 激活主窗口到前台，不强加置顶标志且不绕过 Tauri/WebView2 的 show() 可见性同步
+    pub fn activate_hwnd(hwnd: isize) {
+        if hwnd == 0 {
+            return;
+        }
+        use windows::Win32::UI::WindowsAndMessaging::{BringWindowToTop, SetForegroundWindow};
+        unsafe {
+            let h = HWND(hwnd as *mut _);
+            let _ = BringWindowToTop(h);
+            let _ = SetForegroundWindow(h);
+        }
+    }
+
     /// 准备并激活 Windows 截图遮罩窗口：
     /// 1. 释放全局热键残留的修饰键（如 Alt+Q），防止前序窗口进入菜单模态循环；
     /// 2. 赋予 WS_EX_TOOLWINDOW 扩展样式，防止 DWM 将全屏无边框窗口提升为独占全屏（DirectFlip/MPO）而冻结硬件鼠标光标；
@@ -671,6 +684,8 @@ mod imp {
         });
     }
 
+    pub fn activate_hwnd(_hwnd: isize) {}
+
     /// 获取当前鼠标全局屏幕坐标（以主屏幕左上角为 (0,0) 的逻辑点坐标）
     pub fn cursor_pos() -> (i32, i32) {
         with_autorelease_pool(|| unsafe {
@@ -864,6 +879,8 @@ mod imp {
     }
 
     pub fn focus_hwnd(_hwnd: isize) {}
+
+    pub fn activate_hwnd(_hwnd: isize) {}
 
     pub fn prepare_capture_window(_hwnd: isize) {}
 

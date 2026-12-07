@@ -20,6 +20,11 @@ pub fn take_payload(window: Window, st: State<AppState>) -> Option<Payload> {
 }
 
 #[tauri::command]
+pub fn launcher_ready(app: AppHandle) {
+    crate::wins::try_reveal_launcher_on_ready(&app);
+}
+
+#[tauri::command]
 pub fn hide_self(app: AppHandle, window: tauri::WebviewWindow) {
     let label = window.label().to_string();
     let _ = window.hide();

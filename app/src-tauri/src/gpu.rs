@@ -7,6 +7,7 @@ use std::sync::OnceLock;
 /// - 若显卡总显存 <= 16GB，阈值为 15GB（留 1GB 给系统/桌面）；
 /// - 若显卡为 24GB / 32GB / 48GB 大显卡（用户运行 27B 等大模型正常需要 16GB~20GB 显存），
 ///   动态放宽至 total_mb - 1536MB，避免 27B 大模型在生成过程中因达到 15GB 被自身监控强杀截断。
+#[allow(dead_code)]
 pub fn yield_threshold_mb(total_mb: u64) -> u64 {
     if total_mb <= 16384 {
         15 * 1024

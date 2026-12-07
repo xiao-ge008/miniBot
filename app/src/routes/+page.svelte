@@ -7,4 +7,6 @@
   });
 </script>
 
-<p style="padding:16px">正在打开 miniBot…</p>
+<div style="min-height:100vh;padding:16px;background:var(--bg-solid,#141415);color:var(--fg,#ededed);">
+  正在打开 miniBot…
+</div>

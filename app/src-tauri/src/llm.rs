@@ -453,18 +453,78 @@ impl LlmManager {
             args.extend(["--moe-cache-mib".into(), cfg.moe_cache_mib.to_string()]);
         }
 
-        // GPU 显存自动适配 (-fit)
+        // GPU 显存自动适配 (-fit) 与显存预留目标 (-fitt / --fit-target)
         let fit = cfg.fit_mode.trim().to_lowercase();
         if (fit == "on" || fit == "off") && !has_flag(&["-fit", "--fit"]) {
-            args.extend(["-fit".into(), fit]);
+            args.extend(["-fit".into(), fit.clone()]);
+        }
+        if cfg.fit_target_mib > 0
+            && fit != "off"
+            && !has_flag(&["-fitt", "--fit-target"])
+        {
+            args.extend(["--fit-target".into(), cfg.fit_target_mib.to_string()]);
         }
 
-        // 投机解码 / MTP (--spec-type / --spec-draft-n-max)
+        // KV Cache GPU 卸载开关 (-kvo / -nkvo)
+        match cfg.kv_offload.trim().to_lowercase().as_str() {
+            "on" if !has_flag(&["-kvo", "--kv-offload", "-nkvo", "--no-kv-offload"]) => {
+                args.push("--kv-offload".into());
+            }
+            "off" if !has_flag(&["-kvo", "--kv-offload", "-nkvo", "--no-kv-offload"]) => {
+                args.push("--no-kv-offload".into());
+            }
+            _ => {}
+        }
+
+        // 内存映射 mmap 开关 (--mmap / --no-mmap)
+        match cfg.mmap_mode.trim().to_lowercase().as_str() {
+            "on" if !has_flag(&["--mmap", "--no-mmap"]) => {
+                args.push("--mmap".into());
+            }
+            "off" if !has_flag(&["--mmap", "--no-mmap"]) => {
+                args.push("--no-mmap".into());
+            }
+            _ => {}
+        }
+
+        // 完整 SWA 滑动窗口缓存 (--swa-full)
+        if cfg.swa_full.trim().eq_ignore_ascii_case("on") && !has_flag(&["--swa-full"]) {
+            args.push("--swa-full".into());
+        }
+
+        // 投机解码（MTP / DFlash2 / DFlash / Eagle3 / Draft / N-gram）
         let spec = cfg.spec_type.trim().to_lowercase();
+        let needs_external_draft = matches!(
+            spec.as_str(),
+            "draft-dflash2" | "draft-dflash" | "draft-eagle3" | "draft-simple"
+        );
         if !spec.is_empty() && spec != "none" && !has_flag(&["--spec-type"]) {
+            if needs_external_draft && !has_flag(&["-md", "--model-draft", "--spec-draft-model"]) {
+                let dm = cfg.spec_draft_model.trim();
+                if dm.is_empty() || !std::path::Path::new(dm).exists() {
+                    return Err(LlmError::Other {
+                        message: format!(
+                            "当前投机模式「{spec}」需要指定外部草稿模型 (.gguf)，请在模型「高级设置」中选择草稿模型文件，或改用内置「draft-mtp」。"
+                        ),
+                    });
+                }
+                args.extend(["--spec-draft-model".into(), dm.to_string()]);
+                if !has_flag(&["-ngld", "--spec-draft-ngl", "--gpu-layers-draft", "--n-gpu-layers-draft"]) {
+                    let d_ngl = if has_cuda || has_vulkan || has_metal {
+                        cfg.spec_draft_ngl.clamp(0, 999)
+                    } else {
+                        0
+                    };
+                    args.extend(["--spec-draft-ngl".into(), d_ngl.to_string()]);
+                }
+            }
             args.extend(["--spec-type".into(), spec]);
             if cfg.spec_draft_n_max > 0 && !has_flag(&["--spec-draft-n-max"]) {
                 args.extend(["--spec-draft-n-max".into(), cfg.spec_draft_n_max.to_string()]);
+            }
+            let p_min = cfg.spec_draft_p_min.trim();
+            if !p_min.is_empty() && !has_flag(&["--spec-draft-p-min", "--draft-p-min"]) {
+                args.extend(["--spec-draft-p-min".into(), p_min.to_string()]);
             }
         }
 

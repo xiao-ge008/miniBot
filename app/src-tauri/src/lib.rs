@@ -138,6 +138,7 @@ pub fn run() {
             let handle = app.handle().clone();
             let cfg_dir = app.path().app_config_dir()?;
             let data_dir = app.path().app_data_dir()?;
+            let _ = settings::ensure_soul_file(&cfg_dir);
             let store = settings::SettingsStore::load(cfg_dir);
             let history = history::History::open(data_dir).ok();
             app.manage(AppState {
@@ -259,6 +260,7 @@ pub fn run() {
             commands::engine_save_custom_model,
             commands::engine_delete_custom_model,
             commands::engine_pick_models_dir,
+            commands::engine_pick_gguf_file,
             commands::engine_download_model,
             commands::engine_download_runtime,
             commands::engine_cancel_download,
@@ -346,6 +348,9 @@ pub fn run() {
             commands::doc_get_pending,
             commands::doc_set_context_menu,
             commands::doc_is_context_menu_registered,
+            commands::soul_get,
+            commands::soul_save,
+            commands::soul_reset,
         ])
         .build(tauri::generate_context!())
         .expect("miniBot 启动失败");

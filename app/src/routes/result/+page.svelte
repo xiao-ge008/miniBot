@@ -36,7 +36,7 @@
 
   async function togglePin() {
     pinned = !pinned;
-    await win.setAlwaysOnTop(true).catch(() => {});
+    await win.setAlwaysOnTop(pinned).catch(() => {});
   }
 
   onMount(() => {
@@ -51,6 +51,8 @@
     ipc.llmStatus().then((s) => (status = s));
     const unO = onOutsideClick(() => {
       if ((window as any).__mb_dialog_open) return;
+      // 内容尚未回答完成（提问中 / 识别中 / 加载中 / 流式生成中）时，点击外部绝不自动隐藏，除非用户手动关闭
+      if (busy) return;
       if (!pinned && Date.now() - openedAt > 450) {
         close();
       }
@@ -86,6 +88,9 @@
       title={status?.api_enabled ? `☁️ 云端模型 API：${status.api_model}` : status ? `本地模型：${status.status}` : ''}
     ></span>
     <span class="spacer" data-tauri-drag-region></span>
+    {#if busy}
+      <span class="busy-lock-badge" title="内容尚未回答完成，点击其他区域不会关闭窗口">回答中 · 已锁定</span>
+    {/if}
     <button class="ghost icon" class:on={pinned} onclick={togglePin} title={pinned ? '取消置顶固定' : '固定窗口（失焦不关闭）'}>固定</button>
     <button class="ghost icon" onclick={close} title="关闭 (Esc)">✕</button>
   </div>
@@ -143,6 +148,15 @@
     opacity: 1;
     background: var(--panel);
     border-color: var(--border);
+  }
+  .busy-lock-badge {
+    font-size: 11px;
+    padding: 2px 7px;
+    border-radius: 999px;
+    background: color-mix(in srgb, var(--accent-blue) 14%, transparent);
+    color: var(--accent-blue);
+    border: 1px solid color-mix(in srgb, var(--accent-blue) 28%, transparent);
+    white-space: nowrap;
   }
   .dot {
     width: 7px;

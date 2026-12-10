@@ -185,7 +185,7 @@ fn build_result(app: &AppHandle) -> tauri::Result<WebviewWindow> {
         .decorations(false)
         .shadow(true)
         .always_on_top(true)
-        .skip_taskbar(true)
+        .skip_taskbar(false)
         .visible(false)
         .build()?;
     prevent_destroy_on_close(&w);

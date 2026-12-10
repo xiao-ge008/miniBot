@@ -42,6 +42,7 @@ import type {
   SearchHit,
   SearchResponse,
   Settings,
+  SoulFileInfo,
   StatusInfo,
   UpdateDownloadProgress,
   UpdateInfo,
@@ -159,6 +160,10 @@ export const ipc = {
 
   getSettings: () => invoke<Settings>('get_settings'),
   saveSettings: (settings: Settings) => invoke<string[]>('save_settings', { settings }),
+  soulGet: () => invoke<SoulFileInfo>('soul_get'),
+  soulSave: (content: string, enabled?: boolean) =>
+    invoke<SoulFileInfo>('soul_save', { content, enabled: enabled ?? null }),
+  soulReset: () => invoke<SoulFileInfo>('soul_reset'),
   hotkeysSuspend: (suspend: boolean) => invoke<void>('hotkeys_suspend', { suspend }),
   appInfo: () => invoke<AppInfo>('app_info'),
 
@@ -533,6 +538,8 @@ export const ipc = {
   engineDeleteCustomModel: (modelId: string) =>
     invoke<EngineOverview>('engine_delete_custom_model', { modelId }),
   enginePickModelsDir: () => invoke<[EngineOverview, number] | null>('engine_pick_models_dir'),
+  enginePickGgufFile: (initialDir?: string) =>
+    invoke<string | null>('engine_pick_gguf_file', { initialDir: initialDir || null }),
   engineDownloadModel: (modelId: string, mirror: string, onProgress: (p: DownloadProgress) => void) => {
     const ch = new Channel<DownloadProgress>();
     ch.onmessage = onProgress;
@@ -688,6 +695,10 @@ export function onLlmStatus(cb: (s: StatusInfo) => void) {
 
 export function onSettings(cb: (s: Settings) => void) {
   return listen<Settings>('minibot://settings', (e) => cb(e.payload));
+}
+
+export function onSoulUpdated(cb: (info: SoulFileInfo) => void) {
+  return listen<SoulFileInfo>('minibot://soul', (e) => cb(e.payload));
 }
 
 export function onChatCapture(cb: (data: { image: string; auto_send: boolean }) => void) {

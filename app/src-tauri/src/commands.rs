@@ -328,6 +328,32 @@ pub async fn engine_pick_models_dir(
 }
 
 #[tauri::command]
+pub async fn engine_pick_gguf_file(
+    st: State<'_, AppState>,
+    initial_dir: Option<String>,
+) -> R<Option<String>> {
+    let s = st.settings.get();
+    let dir = initial_dir
+        .filter(|p| !p.trim().is_empty())
+        .unwrap_or_else(|| {
+            if !s.llm.models_dir.trim().is_empty() {
+                s.llm.models_dir
+            } else {
+                crate::settings::default_engine_dir()
+                    .join("models")
+                    .to_string_lossy()
+                    .into_owned()
+            }
+        });
+    let picked = tokio::task::spawn_blocking(move || {
+        crate::engine::pick_gguf_file_dialog(&dir, "选择投机解码草稿模型 (.gguf，如 DFlash2 / Eagle3)")
+    })
+    .await
+    .map_err(e)?;
+    Ok(picked)
+}
+
+#[tauri::command]
 pub async fn engine_download_model(
     app: AppHandle,
     model_id: String,
@@ -1119,6 +1145,63 @@ pub fn doc_set_context_menu(enable: bool) -> R<bool> {
 pub fn doc_is_context_menu_registered() -> bool {
     crate::kb::is_md_context_menu_registered()
 }
+
+// ---------- 智能体 Soul 文件 ----------
+
+#[tauri::command]
+pub fn soul_get(app: AppHandle, st: State<'_, AppState>) -> R<crate::settings::SoulFileInfo> {
+    let cfg_dir = app.path().app_config_dir().map_err(e)?;
+    let (path, content) = crate::settings::read_soul_file(&cfg_dir).map_err(e)?;
+    let enabled = st.settings.get().soul.enabled;
+    Ok(crate::settings::SoulFileInfo {
+        path: path.to_string_lossy().into(),
+        content,
+        enabled,
+    })
+}
+
+#[tauri::command]
+pub fn soul_save(
+    app: AppHandle,
+    st: State<'_, AppState>,
+    content: String,
+    enabled: Option<bool>,
+) -> R<crate::settings::SoulFileInfo> {
+    use tauri::Emitter;
+    let cfg_dir = app.path().app_config_dir().map_err(e)?;
+    let path = crate::settings::write_soul_file(&cfg_dir, &content).map_err(e)?;
+    let mut settings = st.settings.get();
+    if let Some(en) = enabled {
+        if settings.soul.enabled != en {
+            settings.soul.enabled = en;
+            st.settings.set(settings.clone()).map_err(e)?;
+            let _ = app.emit("minibot://settings", &settings);
+        }
+    }
+    let info = crate::settings::SoulFileInfo {
+        path: path.to_string_lossy().into(),
+        content,
+        enabled: settings.soul.enabled,
+    };
+    let _ = app.emit("minibot://soul", &info);
+    Ok(info)
+}
+
+#[tauri::command]
+pub fn soul_reset(app: AppHandle, st: State<'_, AppState>) -> R<crate::settings::SoulFileInfo> {
+    use tauri::Emitter;
+    let cfg_dir = app.path().app_config_dir().map_err(e)?;
+    let (path, content) = crate::settings::reset_soul_file(&cfg_dir).map_err(e)?;
+    let enabled = st.settings.get().soul.enabled;
+    let info = crate::settings::SoulFileInfo {
+        path: path.to_string_lossy().into(),
+        content,
+        enabled,
+    };
+    let _ = app.emit("minibot://soul", &info);
+    Ok(info)
+}
+
 
 
 

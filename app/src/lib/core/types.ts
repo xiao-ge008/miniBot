@@ -113,8 +113,25 @@ export interface ModelParams {
   moe_cpu_layers?: number;
   moe_cache_mib?: number;
   fit_mode?: 'auto' | 'on' | 'off';
-  spec_type?: 'none' | 'draft-mtp' | 'ngram-simple' | 'ngram-cache' | 'ngram-mod';
+  fit_target_mib?: number;
+  kv_offload?: 'auto' | 'on' | 'off';
+  mmap_mode?: 'auto' | 'on' | 'off';
+  swa_full?: 'auto' | 'on' | 'off';
+  spec_type?:
+    | 'none'
+    | 'draft-mtp'
+    | 'draft-dflash2'
+    | 'draft-dflash'
+    | 'draft-eagle3'
+    | 'draft-simple'
+    | 'ngram-simple'
+    | 'ngram-cache'
+    | 'ngram-mod'
+    | 'ngram-map-k';
+  spec_draft_model?: string;
+  spec_draft_ngl?: number;
   spec_draft_n_max?: number;
+  spec_draft_p_min?: string;
   extra_args: string;
 }
 
@@ -184,8 +201,15 @@ export interface Settings {
     moe_cpu_layers?: number;
     moe_cache_mib?: number;
     fit_mode?: 'auto' | 'on' | 'off';
-    spec_type?: 'none' | 'draft-mtp' | 'ngram-simple' | 'ngram-cache' | 'ngram-mod';
+    fit_target_mib?: number;
+    kv_offload?: 'auto' | 'on' | 'off';
+    mmap_mode?: 'auto' | 'on' | 'off';
+    swa_full?: 'auto' | 'on' | 'off';
+    spec_type?: ModelParams['spec_type'];
+    spec_draft_model?: string;
+    spec_draft_ngl?: number;
     spec_draft_n_max?: number;
+    spec_draft_p_min?: string;
     extra_args: string;
     model_params?: Record<string, ModelParams>;
     custom_models?: CustomLocalModel[];
@@ -200,6 +224,17 @@ export interface Settings {
   tts: { voice: string; rate: string; volume: string; auto_lang: boolean };
   api: { enabled: boolean; port: number; lan: boolean; api_key: string; busy_policy: string; thinking: boolean };
   knowledge: KnowledgeSettings;
+  soul: SoulSettings;
+}
+
+export interface SoulSettings {
+  enabled: boolean;
+}
+
+export interface SoulFileInfo {
+  path: string;
+  content: string;
+  enabled: boolean;
 }
 
 export interface KnowledgeSettings {

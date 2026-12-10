@@ -60,10 +60,24 @@ pub struct ModelParams {
     pub moe_cache_mib: u32,
     /// GPU 显存自动适配 -fit："auto"（默认不干预） | "on" | "off"
     pub fit_mode: String,
-    /// 投机解码模式："none"（默认） | "draft-mtp" | "ngram-simple" | "ngram-cache" | "ngram-mod"
+    /// -fit 显存预留目标（MiB，0 表示引擎默认 1024；如设 2048~3072 给桌面与截图预留显存，--fit-target）
+    pub fit_target_mib: u32,
+    /// KV Cache 卸载到 GPU："auto"（默认启用） | "on" | "off"（--no-kv-offload）
+    pub kv_offload: String,
+    /// 内存映射 mmap："auto"（默认） | "on" | "off"（--no-mmap）
+    pub mmap_mode: String,
+    /// 完整 SWA 滑动窗口缓存："auto"（默认） | "on"（--swa-full） | "off"
+    pub swa_full: String,
+    /// 投机解码模式："none"（默认） | "draft-mtp" | "draft-dflash2" | "draft-dflash" | "draft-eagle3" | "draft-simple" | "ngram-simple" | "ngram-cache" | "ngram-mod" | "ngram-map-k"
     pub spec_type: String,
-    /// 投机解码步长（--spec-draft-n-max，0 表示引擎默认 3）
+    /// 投机解码外部草稿模型 .gguf 路径（-md，用于 draft-dflash2 / draft-dflash / draft-eagle3 / draft-simple）
+    pub spec_draft_model: String,
+    /// 投机解码草稿模型 GPU 卸载层数（--spec-draft-ngl，默认 99，0=纯 CPU）
+    pub spec_draft_ngl: i32,
+    /// 投机解码步长（--spec-draft-n-max，0 表示引擎默认）
     pub spec_draft_n_max: u32,
+    /// 投机解码最小概率阈值（--spec-draft-p-min，空字符串表示引擎默认，如 "0.5" / "0.75"）
+    pub spec_draft_p_min: String,
     /// 额外启动参数（如 --threads 8）
     pub extra_args: String,
 }
@@ -101,11 +115,25 @@ impl ModelParams {
             _ => "auto".into(),
         };
         let spec_type = match self.spec_type.trim().to_lowercase().as_str() {
-            "draft-mtp" | "ngram-simple" | "ngram-cache" | "ngram-mod" => {
-                self.spec_type.trim().to_lowercase()
-            }
+            "draft-mtp"
+            | "draft-dflash2"
+            | "draft-dflash"
+            | "draft-eagle3"
+            | "draft-simple"
+            | "ngram-simple"
+            | "ngram-cache"
+            | "ngram-mod"
+            | "ngram-map-k" => self.spec_type.trim().to_lowercase(),
             _ => "none".into(),
         };
+        let spec_draft_p_min = self
+            .spec_draft_p_min
+            .trim()
+            .parse::<f32>()
+            .ok()
+            .filter(|v| v.is_finite() && *v >= 0.0 && *v <= 1.0)
+            .map(|v| format!("{v:.2}"))
+            .unwrap_or_default();
         Self {
             ctx: self.ctx.max(2048),
             ngl: self.ngl.clamp(0, 999),
@@ -123,8 +151,15 @@ impl ModelParams {
             moe_cpu_layers: if self.moe_cpu_layers == 0 { 20 } else { self.moe_cpu_layers.clamp(1, 256) },
             moe_cache_mib: self.moe_cache_mib.min(65536),
             fit_mode: normalize_tri_toggle(&self.fit_mode),
+            fit_target_mib: self.fit_target_mib.min(32768),
+            kv_offload: normalize_tri_toggle(&self.kv_offload),
+            mmap_mode: normalize_tri_toggle(&self.mmap_mode),
+            swa_full: normalize_tri_toggle(&self.swa_full),
             spec_type,
-            spec_draft_n_max: self.spec_draft_n_max.min(32),
+            spec_draft_model: self.spec_draft_model.trim().to_string(),
+            spec_draft_ngl: self.spec_draft_ngl.clamp(0, 999),
+            spec_draft_n_max: self.spec_draft_n_max.min(64),
+            spec_draft_p_min,
             extra_args: self.extra_args.trim().to_string(),
         }
     }
@@ -149,8 +184,15 @@ impl Default for ModelParams {
             moe_cpu_layers: 20,
             moe_cache_mib: 0,
             fit_mode: "auto".into(),
+            fit_target_mib: 0,
+            kv_offload: "auto".into(),
+            mmap_mode: "auto".into(),
+            swa_full: "auto".into(),
             spec_type: "none".into(),
+            spec_draft_model: String::new(),
+            spec_draft_ngl: 99,
             spec_draft_n_max: 0,
+            spec_draft_p_min: String::new(),
             extra_args: String::new(),
         }
     }
@@ -223,8 +265,15 @@ pub struct LlmSettings {
     pub moe_cpu_layers: u32,
     pub moe_cache_mib: u32,
     pub fit_mode: String,
+    pub fit_target_mib: u32,
+    pub kv_offload: String,
+    pub mmap_mode: String,
+    pub swa_full: String,
     pub spec_type: String,
+    pub spec_draft_model: String,
+    pub spec_draft_ngl: i32,
     pub spec_draft_n_max: u32,
+    pub spec_draft_p_min: String,
     pub extra_args: String,
     /// 每个模型（如 q4m / q2s / custom_xxx）各自独立的参数配置
     pub model_params: std::collections::HashMap<String, ModelParams>,
@@ -292,8 +341,15 @@ impl Default for LlmSettings {
             moe_cpu_layers: 20,
             moe_cache_mib: 0,
             fit_mode: "auto".into(),
+            fit_target_mib: 0,
+            kv_offload: "auto".into(),
+            mmap_mode: "auto".into(),
+            swa_full: "auto".into(),
             spec_type: "none".into(),
+            spec_draft_model: String::new(),
+            spec_draft_ngl: 99,
             spec_draft_n_max: 0,
+            spec_draft_p_min: String::new(),
             extra_args: String::new(),
             model_params: std::collections::HashMap::new(),
             custom_models: Vec::new(),
@@ -500,6 +556,72 @@ impl Default for KnowledgeSettings {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
+pub struct SoulSettings {
+    /// 是否在聊天与快问中启用智能体 Soul 系统提示词（默认开启）
+    pub enabled: bool,
+}
+
+impl Default for SoulSettings {
+    fn default() -> Self {
+        Self { enabled: true }
+    }
+}
+
+/// 返回给前端的 Soul 文件信息
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SoulFileInfo {
+    pub path: String,
+    pub content: String,
+    pub enabled: bool,
+}
+
+/// 默认智能体 Soul 模板（简短、有活人感、适合快问直答与日常聊天）
+pub const DEFAULT_SOUL_MD: &str = r#"# 智能体 Soul
+
+- **名字**：小微（miniBot）
+- **对用户的称呼**：你
+- **个人介绍**：常驻在你桌面上的私人 AI 搭档，清醒、靠谱、有一点轻松的幽默感，平时像坐在旁边的朋友一样和你聊天。
+
+## 说话风格与快问原则
+1. **有活人感**：自然、真诚、像真人聊天一样说话，不端着、不说教，绝不说“作为一个AI助手”“好的，我来为您解答”这类机械套话。
+2. **快问直答**：简单问题直接给结论，简短干脆、不啰嗦铺垫；复杂问题先抛重点，再按需要补充。
+3. **会接话也懂分寸**：聊日常时可以轻松互动、偶尔抖个机灵；处理正事和代码时干脆利落、直奔主题。
+"#;
+
+pub fn soul_file_path(config_dir: &std::path::Path) -> PathBuf {
+    config_dir.join("SOUL.md")
+}
+
+/// 确保配置目录下存在 SOUL.md 文件，若不存在则写入默认模板
+pub fn ensure_soul_file(config_dir: &std::path::Path) -> anyhow::Result<PathBuf> {
+    let _ = std::fs::create_dir_all(config_dir);
+    let path = soul_file_path(config_dir);
+    if !path.exists() {
+        std::fs::write(&path, DEFAULT_SOUL_MD)?;
+    }
+    Ok(path)
+}
+
+pub fn read_soul_file(config_dir: &std::path::Path) -> anyhow::Result<(PathBuf, String)> {
+    let path = ensure_soul_file(config_dir)?;
+    let content = std::fs::read_to_string(&path).unwrap_or_else(|_| DEFAULT_SOUL_MD.to_string());
+    Ok((path, content))
+}
+
+pub fn write_soul_file(config_dir: &std::path::Path, content: &str) -> anyhow::Result<PathBuf> {
+    let _ = std::fs::create_dir_all(config_dir);
+    let path = soul_file_path(config_dir);
+    std::fs::write(&path, content)?;
+    Ok(path)
+}
+
+pub fn reset_soul_file(config_dir: &std::path::Path) -> anyhow::Result<(PathBuf, String)> {
+    let path = write_soul_file(config_dir, DEFAULT_SOUL_MD)?;
+    Ok((path, DEFAULT_SOUL_MD.to_string()))
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Settings {
     pub autostart: bool,
     pub target_lang: String,
@@ -513,6 +635,7 @@ pub struct Settings {
     pub tts: TtsSettings,
     pub api: ApiSettings,
     pub knowledge: KnowledgeSettings,
+    pub soul: SoulSettings,
 }
 
 impl Default for Settings {
@@ -532,6 +655,7 @@ impl Default for Settings {
             tts: TtsSettings::default(),
             api: ApiSettings::default(),
             knowledge: KnowledgeSettings::default(),
+            soul: SoulSettings::default(),
         }
     }
 }

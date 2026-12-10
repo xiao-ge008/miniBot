@@ -5,6 +5,7 @@
   import { onMount } from 'svelte';
   import { getCurrentWindow } from '@tauri-apps/api/window';
   import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow';
+  import { openUrl } from '@tauri-apps/plugin-opener';
   import { ipc, onPayload, uid } from '$lib/core/ipc';
   import type {
     LocalSendItem,
@@ -45,6 +46,14 @@
     toastTimer = setTimeout(() => {
       toast = '';
     }, ms);
+  }
+
+  async function openLocalSendSite() {
+    try {
+      await openUrl('https://localsend.org/');
+    } catch {
+      window.open('https://localsend.org/', '_blank', 'noopener,noreferrer');
+    }
   }
 
   function fmtBytes(bytes: number): string {
@@ -779,6 +788,21 @@
             </button>
           {/each}
         {/if}
+      </div>
+
+      <div class="ls-download-tip">
+        <div class="ls-dl-text">
+          <span class="ls-dl-icon">📱</span>
+          <span>手机、平板或其他电脑需安装开源免费的 <strong>LocalSend</strong> 客户端才能互传文件</span>
+        </div>
+        <button
+          type="button"
+          class="ls-dl-link"
+          onclick={openLocalSendSite}
+          title="前往 LocalSend 官网下载 iOS / Android / Windows / macOS 客户端"
+        >
+          ⬇ 下载客户端 (localsend.org)
+        </button>
       </div>
     </section>
   </main>
@@ -1555,4 +1579,42 @@
   .panel { border-radius: 8px; padding: 16px; gap: 12px; }
   .act-btn { min-height: 32px; border-radius: 8px; }
   .ls-toast { border: 1px solid var(--border); }
+  .ls-download-tip {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+    padding: 9px 12px;
+    border-radius: 8px;
+    background: color-mix(in srgb, var(--accent-blue) 8%, transparent);
+    border: 1px solid color-mix(in srgb, var(--accent-blue) 22%, transparent);
+    font-size: 12px;
+    color: var(--fg);
+  }
+  .ls-dl-text {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    line-height: 1.45;
+  }
+  .ls-dl-icon {
+    font-size: 14px;
+    flex-shrink: 0;
+  }
+  .ls-dl-link {
+    padding: 4px 10px;
+    border-radius: 6px;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--accent-blue);
+    background: color-mix(in srgb, var(--accent-blue) 12%, transparent);
+    border: 1px solid color-mix(in srgb, var(--accent-blue) 30%, transparent);
+    cursor: pointer;
+    white-space: nowrap;
+    transition: background 0.15s ease;
+  }
+  .ls-dl-link:hover {
+    background: color-mix(in srgb, var(--accent-blue) 20%, transparent);
+  }
 </style>

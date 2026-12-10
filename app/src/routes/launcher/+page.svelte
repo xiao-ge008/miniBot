@@ -510,14 +510,18 @@
     historyRecords: ChatMessageRecord[],
     searchCtx = '',
     isKbEnabled = false,
+    soulPrompt = '',
   ): ChatMessage[] {
     const out: ChatMessage[] = [];
+    const systemBlocks: string[] = [];
 
-    // 当用户点亮【🧠 知识库】时，在消息最顶端注入专属系统指令，引导 AI 建立「先查阅知识库」的思考思维
+    if (soulPrompt.trim()) {
+      systemBlocks.push(soulPrompt.trim());
+    }
+
+    // 当用户点亮【🧠 知识库】时，注入专属系统指令，引导 AI 建立「先查阅知识库」的思考思维
     if (isKbEnabled) {
-      out.push({
-        role: 'system',
-        content: `【miniBot 专属知识库智能体模式已激活】
+      systemBlocks.push(`【miniBot 专属知识库智能体模式已激活】
 当前用户已主动开启【🧠 个人知识库】。你正在作为用户的专属私人知识库助手进行深度对话。
 用户的知识库包含用户私人的工作笔记、角色扮演世界观设定、NPC人物档案、小说剧本与专属资料。
 
@@ -525,7 +529,14 @@
 1. 【知识库优先思维】：用户提问中涉及的所有人名（如“小雪”、“小雨”）、角色、称呼（如“主人”、“大管家”）、地点或设定，均为你所接入的个人私有知识库中的专属私密设定！严禁将其当作现实世界的公众人物、明星或常识去脑补！
 2. 【先查阅证据再作答】：用户提问后，必须首先在深度思考中查阅与调阅系统检索出来的知识库资料。若资料中已有明确记载，直接以确凿、肯定的口吻进行回答；
 3. 【引用标注】：引述任何事实、设定或细节时，必须在句末标注对应的引用角标（如 [1]、[2]）；
-4. 【未直接记录时的引导】：若检索资料中未包含用户所问的特定细节，请在思考中明确，并客观说明“在当前知识库现有资料中暂未找到关于XX的直接记载”，可结合已有角色关系给出分析，切勿混淆为现实明星或无关百科！`,
+4. 【未直接记录时的引导】：若检索资料中未包含用户所问的特定细节，请在思考中明确，并客观说明“在当前知识库现有资料中暂未找到关于XX的直接记载”，可结合已有角色关系给出分析，切勿混淆为现实明星或无关百科！`);
+    }
+
+    // 合并为单条 system 消息，兼容仅支持单条 system prompt 的本地 GGUF 模型模板
+    if (systemBlocks.length > 0) {
+      out.push({
+        role: 'system',
+        content: systemBlocks.join('\n\n---\n\n'),
       });
     }
 
@@ -697,10 +708,21 @@
       }
     }
 
+    let soulPrompt = '';
+    try {
+      const soulInfo = await ipc.soulGet();
+      if (soulInfo.enabled && soulInfo.content.trim()) {
+        soulPrompt = soulInfo.content.trim();
+      }
+    } catch {
+      /* 读取 Soul 异常时静默降级 */
+    }
+
     const openAiMsgs = buildOpenAiMessages(
       messages,
       `${kbSearchCtx}${webSearchCtx}`,
       enableKnowledgeSearch,
+      soulPrompt,
     );
     let latestStats: ChatStats | null = null;
 

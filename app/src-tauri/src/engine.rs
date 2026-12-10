@@ -584,8 +584,15 @@ fn apply_params_to_llm(llm: &mut crate::settings::LlmSettings, params: &crate::s
     llm.moe_cpu_layers = p.moe_cpu_layers;
     llm.moe_cache_mib = p.moe_cache_mib;
     llm.fit_mode = p.fit_mode;
+    llm.fit_target_mib = p.fit_target_mib;
+    llm.kv_offload = p.kv_offload;
+    llm.mmap_mode = p.mmap_mode;
+    llm.swa_full = p.swa_full;
     llm.spec_type = p.spec_type;
+    llm.spec_draft_model = p.spec_draft_model;
+    llm.spec_draft_ngl = p.spec_draft_ngl;
     llm.spec_draft_n_max = p.spec_draft_n_max;
+    llm.spec_draft_p_min = p.spec_draft_p_min;
     llm.extra_args = p.extra_args;
 }
 
@@ -889,8 +896,15 @@ pub async fn update_model_params(
             || s.llm.moe_cpu_layers != clean_params.moe_cpu_layers
             || s.llm.moe_cache_mib != clean_params.moe_cache_mib
             || s.llm.fit_mode != clean_params.fit_mode
+            || s.llm.fit_target_mib != clean_params.fit_target_mib
+            || s.llm.kv_offload != clean_params.kv_offload
+            || s.llm.mmap_mode != clean_params.mmap_mode
+            || s.llm.swa_full != clean_params.swa_full
             || s.llm.spec_type != clean_params.spec_type
+            || s.llm.spec_draft_model != clean_params.spec_draft_model
+            || s.llm.spec_draft_ngl != clean_params.spec_draft_ngl
             || s.llm.spec_draft_n_max != clean_params.spec_draft_n_max
+            || s.llm.spec_draft_p_min != clean_params.spec_draft_p_min
             || s.llm.extra_args != clean_params.extra_args;
         apply_params_to_llm(&mut s.llm, &clean_params);
     }
@@ -1046,6 +1060,113 @@ pub async fn delete_custom_model(app: &AppHandle, model_id: String) -> anyhow::R
 
 pub fn pick_folder_dialog(initial_dir: &str) -> Option<String> {
     pick_folder_dialog_with_title(initial_dir, "选择模型存放文件夹（将自动识别或转移模型）")
+}
+
+/// 原生文件选择框：选择单个 .gguf 草稿模型文件（如 DFlash2 / Eagle3 / Draft GGUF）
+pub fn pick_gguf_file_dialog(initial_dir: &str, title: &str) -> Option<String> {
+    #[cfg(windows)]
+    {
+        use std::ffi::OsStr;
+        use std::os::windows::ffi::{OsStrExt, OsStringExt};
+
+        type HWND = isize;
+        #[repr(C)]
+        struct OPENFILENAMEW {
+            l_struct_size: u32,
+            hwnd_owner: HWND,
+            h_instance: isize,
+            lpstr_filter: *const u16,
+            lpstr_custom_filter: *mut u16,
+            n_max_cust_filter: u32,
+            n_filter_index: u32,
+            lpstr_file: *mut u16,
+            n_max_file: u32,
+            lpstr_file_title: *mut u16,
+            n_max_file_title: u32,
+            lpstr_initial_dir: *const u16,
+            lpstr_title: *const u16,
+            flags: u32,
+            n_file_offset: u16,
+            n_file_extension: u16,
+            lpstr_def_ext: *const u16,
+            l_cust_data: isize,
+            lpfn_hook: isize,
+            lp_template_name: *const u16,
+            pv_reserved: *mut core::ffi::c_void,
+            dw_reserved: u32,
+            flags_ex: u32,
+        }
+
+        const OFN_PATHMUSTEXIST: u32 = 0x0000_0800;
+        const OFN_FILEMUSTEXIST: u32 = 0x0000_1000;
+        const OFN_NOCHANGEDIR: u32 = 0x0000_0008;
+
+        #[link(name = "comdlg32")]
+        unsafe extern "system" {
+            fn GetOpenFileNameW(lpofn: *mut OPENFILENAMEW) -> i32;
+        }
+        #[link(name = "user32")]
+        unsafe extern "system" {
+            fn GetForegroundWindow() -> HWND;
+        }
+
+        let to_wide = |s: &str| -> Vec<u16> {
+            OsStr::new(s).encode_wide().chain(std::iter::once(0)).collect()
+        };
+        let filter: Vec<u16> = "GGUF 模型文件 (*.gguf)\0*.gguf\0所有文件 (*.*)\0*.*\0\0"
+            .encode_utf16()
+            .collect();
+        let title_w = to_wide(title);
+        let init_w = if !initial_dir.trim().is_empty() && Path::new(initial_dir).exists() {
+            Some(to_wide(initial_dir))
+        } else {
+            None
+        };
+        let mut file_buf = vec![0u16; 4096];
+
+        let mut ofn: OPENFILENAMEW = unsafe { std::mem::zeroed() };
+        ofn.l_struct_size = std::mem::size_of::<OPENFILENAMEW>() as u32;
+        ofn.hwnd_owner = unsafe { GetForegroundWindow() };
+        ofn.lpstr_filter = filter.as_ptr();
+        ofn.n_filter_index = 1;
+        ofn.lpstr_file = file_buf.as_mut_ptr();
+        ofn.n_max_file = file_buf.len() as u32;
+        ofn.lpstr_initial_dir = init_w.as_ref().map_or(std::ptr::null(), |v| v.as_ptr());
+        ofn.lpstr_title = title_w.as_ptr();
+        ofn.flags = OFN_PATHMUSTEXIST | OFN_FILEMUSTEXIST | OFN_NOCHANGEDIR;
+
+        let ok = unsafe { GetOpenFileNameW(&mut ofn) };
+        if ok == 0 {
+            return None;
+        }
+        let len = file_buf.iter().position(|&c| c == 0).unwrap_or(file_buf.len());
+        let picked = std::ffi::OsString::from_wide(&file_buf[..len])
+            .to_string_lossy()
+            .trim()
+            .to_string();
+        if picked.is_empty() { None } else { Some(picked) }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let script = format!(
+            "POSIX path of (choose file with prompt \"{}\" of type {{\"gguf\"}})",
+            title.replace('"', "\\\"")
+        );
+        let out = std::process::Command::new("osascript")
+            .args(["-e", &script])
+            .output()
+            .ok()?;
+        if !out.status.success() {
+            return None;
+        }
+        let p = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        if p.is_empty() { None } else { Some(p) }
+    }
+    #[cfg(all(not(windows), not(target_os = "macos")))]
+    {
+        let _ = (initial_dir, title);
+        None
+    }
 }
 
 pub fn pick_folder_dialog_with_title(initial_dir: &str, title: &str) -> Option<String> {

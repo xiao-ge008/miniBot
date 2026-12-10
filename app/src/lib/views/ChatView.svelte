@@ -49,7 +49,7 @@
   const canReplace = $derived(
     !!agent.replace && payload.source_hwnd !== 0 && (payload.origin === 'selection' || payload.origin === 'clipboard'),
   );
-  const busy = $derived(stage === 'ocr' || stage === 'loading' || stage === 'streaming');
+  const busy = $derived(stage === 'ask' || stage === 'ocr' || stage === 'loading' || stage === 'streaming');
   $effect(() => onbusy(busy));
 
   const QUICK_POLISH: { label: string; prompt: string }[] = [
@@ -213,7 +213,18 @@
     if (!input) return;
     done = [];
     curQ = agent.chat ? qText : '';
-    convo = buildMessages(agent, payload, { ...input, question: curQ, opts });
+    let effectiveAgent = agent;
+    if (agent.id === 'qa') {
+      try {
+        const soulInfo = await ipc.soulGet();
+        if (soulInfo.enabled && soulInfo.content.trim()) {
+          effectiveAgent = { ...agent, system: soulInfo.content.trim() };
+        }
+      } catch {
+        /* 忽略 Soul 读取异常 */
+      }
+    }
+    convo = buildMessages(effectiveAgent, payload, { ...input, question: curQ, opts });
     question = '';
     await stream(force);
   }

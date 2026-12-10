@@ -8,6 +8,7 @@
   import { ipc, onLlmStatus } from '$lib/core/ipc';
   import SpeakButton from '$lib/components/SpeakButton.svelte';
   import KbPromptsPanel from '$lib/components/KbPromptsPanel.svelte';
+  import SoulPanel from '$lib/components/SoulPanel.svelte';
   import type {
     AppInfo,
     CloudTestResult,
@@ -33,7 +34,7 @@
     else ipc.closePage();
   }
 
-  const TABS = ['模型', '个人知识库', '外观与常规', '全局热键', '划词与复制', 'OpenAI 网关', '历史清理', '版本更新'] as const;
+  const TABS = ['模型', '智能体 Soul', '个人知识库', '外观与常规', '全局热键', '划词与复制', 'OpenAI 网关', '历史清理', '版本更新'] as const;
 
   interface ApiPresetModel {
     id: string;
@@ -943,10 +944,37 @@
       moe_cpu_layers: Math.max(1, Number(merged.moe_cpu_layers) || 20),
       moe_cache_mib: Math.max(0, Number(merged.moe_cache_mib) || 0),
       fit_mode: (merged.fit_mode || 'auto') as ModelParams['fit_mode'],
+      fit_target_mib: Math.max(0, Number(merged.fit_target_mib) || 0),
+      kv_offload: (merged.kv_offload || 'auto') as ModelParams['kv_offload'],
+      mmap_mode: (merged.mmap_mode || 'auto') as ModelParams['mmap_mode'],
+      swa_full: (merged.swa_full || 'auto') as ModelParams['swa_full'],
       spec_type: (merged.spec_type || 'none') as ModelParams['spec_type'],
+      spec_draft_model: (merged.spec_draft_model || '').trim(),
+      spec_draft_ngl: Number(merged.spec_draft_ngl ?? 99),
       spec_draft_n_max: Math.max(0, Number(merged.spec_draft_n_max) || 0),
+      spec_draft_p_min: (merged.spec_draft_p_min || '').trim(),
       extra_args: (merged.extra_args || '').trim(),
     };
+  }
+
+  function needsExternalDraftModel(specType?: string): boolean {
+    return (
+      specType === 'draft-dflash2' ||
+      specType === 'draft-dflash' ||
+      specType === 'draft-eagle3' ||
+      specType === 'draft-simple'
+    );
+  }
+
+  async function handlePickDraftModel(m: ModelCard) {
+    try {
+      const picked = await ipc.enginePickGgufFile(m.folder_path || undefined);
+      if (!picked) return;
+      m.params.spec_draft_model = picked;
+      await handleSaveModelParams(m);
+    } catch (e) {
+      flashMsg(`选择草稿模型失败：${e}`, 3500);
+    }
   }
 
   async function handleSaveModelParams(m: ModelCard) {
@@ -966,6 +994,8 @@
       moe_mode: 'cpu_layers',
       moe_cpu_layers: 20,
       flash_attn: 'on',
+      fit_mode: 'on',
+      fit_target_mib: 2560,
       spec_type: 'draft-mtp',
     });
     void handleSaveModelParams(m);
@@ -2149,10 +2179,10 @@
 
                               <label class="mc-param-field">
                                 <span class="mc-lbl-row">
-                                  投机解码 (MTP)
+                                  投机解码 (--spec-type)
                                   <span
                                     class="help-tip"
-                                    data-tip="启用投机解码 (--spec-type)：Qwen4/DeepSeek 内置 nextn 头可选 MTP 投机；普通模型可选 N-gram 免外挂投机。"
+                                    data-tip="启用投机解码：Qwen4/DeepSeek 内置 nextn 头可选 MTP；有 DFlash2/Eagle3 草稿 GGUF 可选 DFlash2 / Eagle3（速度更快）；免草稿可选 N-gram。"
                                     >?</span
                                   >
                                 </span>
@@ -2164,8 +2194,13 @@
                                   }}
                                 >
                                   <option value="none">关闭</option>
-                                  <option value="draft-mtp">MTP (draft-mtp)</option>
+                                  <option value="draft-mtp">MTP 内置 (draft-mtp)</option>
+                                  <option value="draft-dflash2">⚡ DFlash2 草稿 (draft-dflash2)</option>
+                                  <option value="draft-dflash">DFlash 草稿 (draft-dflash)</option>
+                                  <option value="draft-eagle3">Eagle3 草稿 (draft-eagle3)</option>
+                                  <option value="draft-simple">通用草稿 (draft-simple)</option>
                                   <option value="ngram-simple">N-gram 简易</option>
+                                  <option value="ngram-map-k">N-gram Map-K</option>
                                   <option value="ngram-cache">N-gram 缓存</option>
                                   <option value="ngram-mod">N-gram Mod</option>
                                 </select>
@@ -2177,14 +2212,14 @@
                                     投机步长
                                     <span
                                       class="help-tip"
-                                      data-tip="单步草稿生成的最大 token 数 (--spec-draft-n-max，0=引擎默认 3)。"
+                                      data-tip="单步草稿生成的最大 token 数 (--spec-draft-n-max，0=引擎默认；DFlash2 建议 0 或 8，MTP 建议 2~4)。"
                                       >?</span
                                     >
                                   </span>
                                   <input
                                     type="number"
                                     min="0"
-                                    max="32"
+                                    max="64"
                                     value={m.params.spec_draft_n_max ?? 0}
                                     onchange={(e) => {
                                       m.params.spec_draft_n_max = Math.max(0, Number((e.currentTarget as HTMLInputElement).value) || 0);
@@ -2215,6 +2250,164 @@
                                   </select>
                                 </label>
                               {/if}
+
+                              <label class="mc-param-field">
+                                <span class="mc-lbl-row">
+                                  显存预留 (MiB)
+                                  <span
+                                    class="help-tip tip-left"
+                                    data-tip="为桌面、截图和其他程序预留的显存余量 (--fit-target，0=引擎默认 1024 MiB；16G 显卡建议设 2048~3072 防卡顿)。"
+                                    >?</span
+                                  >
+                                </span>
+                                <input
+                                  type="number"
+                                  min="0"
+                                  max="32768"
+                                  step="512"
+                                  value={m.params.fit_target_mib ?? 0}
+                                  onchange={(e) => {
+                                    m.params.fit_target_mib = Math.max(0, Number((e.currentTarget as HTMLInputElement).value) || 0);
+                                    handleSaveModelParams(m);
+                                  }}
+                                />
+                              </label>
+                            </div>
+
+                            {#if needsExternalDraftModel(m.params.spec_type)}
+                              <div class="mc-draft-row">
+                                <label class="mc-param-field grow">
+                                  <span class="mc-lbl-row">
+                                    外部草稿模型 (-md / --spec-draft-model)
+                                    <span
+                                      class="help-tip"
+                                      data-tip="选择 DFlash2 / DFlash / Eagle3 / Draft 对应的 .gguf 草稿权重文件。"
+                                      >?</span
+                                    >
+                                  </span>
+                                  <div class="draft-input-group">
+                                    <input
+                                      bind:value={m.params.spec_draft_model}
+                                      onchange={() => handleSaveModelParams(m)}
+                                      placeholder="点击右侧选择 .gguf 草稿模型（如 Qwen4-35B-A3B-Dflash2-Q8_0.gguf）"
+                                    />
+                                    <button
+                                      type="button"
+                                      class="act-btn light sm-pick-btn"
+                                      onclick={() => handlePickDraftModel(m)}
+                                    >
+                                      📁 选择
+                                    </button>
+                                  </div>
+                                </label>
+                                <label class="mc-param-field draft-sm-col">
+                                  <span class="mc-lbl-row">
+                                    草稿 GPU 层
+                                    <span
+                                      class="help-tip"
+                                      data-tip="草稿模型加载到显存的层数 (--spec-draft-ngl，99=全部进显存，0=纯 CPU)。"
+                                      >?</span
+                                    >
+                                  </span>
+                                  <input
+                                    type="number"
+                                    min="0"
+                                    max="999"
+                                    value={m.params.spec_draft_ngl ?? 99}
+                                    onchange={(e) => {
+                                      m.params.spec_draft_ngl = Math.max(0, Number((e.currentTarget as HTMLInputElement).value) || 0);
+                                      handleSaveModelParams(m);
+                                    }}
+                                  />
+                                </label>
+                                <label class="mc-param-field draft-sm-col">
+                                  <span class="mc-lbl-row">
+                                    最小置信度
+                                    <span
+                                      class="help-tip tip-left"
+                                      data-tip="投机草稿最小接受概率阈值 (--spec-draft-p-min，留空=默认 0.00，可填 0.50 或 0.75)。"
+                                      >?</span
+                                    >
+                                  </span>
+                                  <input
+                                    type="text"
+                                    value={m.params.spec_draft_p_min ?? ''}
+                                    placeholder="默认 0.0"
+                                    onchange={(e) => {
+                                      m.params.spec_draft_p_min = (e.currentTarget as HTMLInputElement).value.trim();
+                                      handleSaveModelParams(m);
+                                    }}
+                                  />
+                                </label>
+                              </div>
+                            {/if}
+
+                            <div class="mc-adv-grid secondary-row">
+                              <label class="mc-param-field">
+                                <span class="mc-lbl-row">
+                                  KV 进显存
+                                  <span
+                                    class="help-tip"
+                                    data-tip="是否把 KV Cache 放在显存 (--kv-offload / --no-kv-offload)；超长上下文爆显存时可设为关闭放到内存。"
+                                    >?</span
+                                  >
+                                </span>
+                                <select
+                                  value={m.params.kv_offload || 'auto'}
+                                  onchange={(e) => {
+                                    m.params.kv_offload = (e.currentTarget as HTMLSelectElement).value as ModelParams['kv_offload'];
+                                    handleSaveModelParams(m);
+                                  }}
+                                >
+                                  <option value="auto">默认 (开启)</option>
+                                  <option value="on">强制显存</option>
+                                  <option value="off">放内存 (-nkvo)</option>
+                                </select>
+                              </label>
+
+                              <label class="mc-param-field">
+                                <span class="mc-lbl-row">
+                                  内存映射 (mmap)
+                                  <span
+                                    class="help-tip"
+                                    data-tip="是否启用 mmap 映射加载模型 (--mmap / --no-mmap)；关闭 mmap 可避免 Windows 首次推理卡顿。"
+                                    >?</span
+                                  >
+                                </span>
+                                <select
+                                  value={m.params.mmap_mode || 'auto'}
+                                  onchange={(e) => {
+                                    m.params.mmap_mode = (e.currentTarget as HTMLSelectElement).value as ModelParams['mmap_mode'];
+                                    handleSaveModelParams(m);
+                                  }}
+                                >
+                                  <option value="auto">默认</option>
+                                  <option value="on">开启</option>
+                                  <option value="off">关闭 (--no-mmap)</option>
+                                </select>
+                              </label>
+
+                              <label class="mc-param-field">
+                                <span class="mc-lbl-row">
+                                  完整 SWA 缓存
+                                  <span
+                                    class="help-tip"
+                                    data-tip="开启 --swa-full 使用完整尺寸滑动窗口注意力缓存（部分混合注意力模型长上下文需要）。"
+                                    >?</span
+                                  >
+                                </span>
+                                <select
+                                  value={m.params.swa_full || 'auto'}
+                                  onchange={(e) => {
+                                    m.params.swa_full = (e.currentTarget as HTMLSelectElement).value as ModelParams['swa_full'];
+                                    handleSaveModelParams(m);
+                                  }}
+                                >
+                                  <option value="auto">默认 (关闭)</option>
+                                  <option value="on">开启 (--swa-full)</option>
+                                  <option value="off">关闭</option>
+                                </select>
+                              </label>
 
                               <label class="mc-param-field">
                                 <span class="mc-lbl-row">
@@ -2545,6 +2738,12 @@
               </div>
             </section>
           {/if}
+
+        {:else if tab === '智能体 Soul'}
+          <SoulPanel
+            bind:enabled={s.soul.enabled}
+            onNotify={flashMsg}
+          />
 
         {:else if tab === '个人知识库'}
           <section class="group">
@@ -4849,4 +5048,29 @@
   .tab-title { font-size: 16px; font-weight: 500; }
   .main-scroll { scrollbar-gutter: stable; }
   .save-btn { min-height: 32px; }
+  .mc-draft-row {
+    display: flex;
+    align-items: flex-end;
+    gap: 8px;
+    margin-top: 8px;
+  }
+  .draft-input-group {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .draft-input-group input {
+    flex: 1;
+    min-width: 0;
+  }
+  .sm-pick-btn {
+    padding: 4px 10px;
+    font-size: 12px;
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+  .draft-sm-col {
+    width: 96px;
+    flex-shrink: 0;
+  }
 </style>

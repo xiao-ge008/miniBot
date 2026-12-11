@@ -44,14 +44,14 @@
       openedAt = Date.now();
       await loadActions();
       action = getAction(p.meta?.action) ?? null;
-      busy = action?.view === 'chat';
+      busy = action?.view === 'chat' && !action?.agent?.chat;
       payload = p;
     });
     const unS = onLlmStatus((s) => (status = s));
     ipc.llmStatus().then((s) => (status = s));
     const unO = onOutsideClick(() => {
       if ((window as any).__mb_dialog_open) return;
-      // 内容尚未回答完成（提问中 / 识别中 / 加载中 / 流式生成中）时，点击外部绝不自动隐藏，除非用户手动关闭
+      // 内容尚未回答完成（识别中 / 加载中 / 流式生成中）时，点击外部绝不自动隐藏，除非用户手动关闭
       if (busy) return;
       if (!pinned && Date.now() - openedAt > 450) {
         close();

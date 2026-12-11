@@ -11,7 +11,13 @@
     type Agent,
     type ReasoningEffort,
   } from '$lib/core/agents';
-  import { renderMarkdown } from '$lib/core/markdown';
+  import {
+    attachRichFrameResizeListener,
+    extractInteractiveOptions,
+    handleRichContentClick,
+    renderMarkdown,
+  } from '$lib/core/markdown';
+  import { getBuiltinChatSkillsPrompt } from '$lib/core/skills';
   import { stopSpeak } from '$lib/core/tts.svelte';
   import GpuBusy from '$lib/components/GpuBusy.svelte';
   import SpeakButton from '$lib/components/SpeakButton.svelte';
@@ -49,7 +55,7 @@
   const canReplace = $derived(
     !!agent.replace && payload.source_hwnd !== 0 && (payload.origin === 'selection' || payload.origin === 'clipboard'),
   );
-  const busy = $derived(stage === 'ask' || stage === 'ocr' || stage === 'loading' || stage === 'streaming');
+  const busy = $derived(stage === 'ocr' || stage === 'loading' || stage === 'streaming');
   $effect(() => onbusy(busy));
 
   const QUICK_POLISH: { label: string; prompt: string }[] = [
@@ -115,7 +121,11 @@
   }
 
   const currentParsed = $derived(splitThink(output));
-  const cleanOutput = $derived(currentParsed.answer || output.replace(/<think>[\s\S]*?(<\/think>|$)/g, '').trim());
+  const currentOpt = $derived(extractInteractiveOptions(currentParsed.answer));
+  const cleanOutput = $derived(
+    currentOpt.body ||
+      extractInteractiveOptions(output.replace(/<think>[\s\S]*?(<\/think>|$)/g, '').trim()).body,
+  );
 
   async function doCopy() {
     if (!cleanOutput) return;
@@ -215,13 +225,21 @@
     curQ = agent.chat ? qText : '';
     let effectiveAgent = agent;
     if (agent.id === 'qa') {
+      const blocks: string[] = [];
       try {
         const soulInfo = await ipc.soulGet();
         if (soulInfo.enabled && soulInfo.content.trim()) {
-          effectiveAgent = { ...agent, system: soulInfo.content.trim() };
+          blocks.push(soulInfo.content.trim());
+        } else if (agent.system.trim()) {
+          blocks.push(agent.system.trim());
         }
       } catch {
-        /* 忽略 Soul 读取异常 */
+        if (agent.system.trim()) blocks.push(agent.system.trim());
+      }
+      const skillPrompt = getBuiltinChatSkillsPrompt();
+      if (skillPrompt) blocks.push(skillPrompt);
+      if (blocks.length > 0) {
+        effectiveAgent = { ...agent, system: blocks.join('\n\n---\n\n') };
       }
     }
     convo = buildMessages(effectiveAgent, payload, { ...input, question: curQ, opts });
@@ -378,8 +396,17 @@
     if (stage === 'done') regenerateCurrent();
   }
 
+  function onRichClick(e: MouseEvent) {
+    handleRichContentClick(e, {
+      onCopy: (text) => {
+        void ipc.copyText(text);
+      },
+    });
+  }
+
   onMount(() => {
     start();
+    const unResize = attachRichFrameResizeListener();
     const onKey = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
@@ -393,6 +420,7 @@
       }
     });
     return () => {
+      unResize();
       window.removeEventListener('keydown', onKey);
       unS.then((f) => f());
       cancel();
@@ -512,9 +540,11 @@
           </details>
         {/if}
         {#if p.answer}
-          <div class="md out">{@html renderMarkdown(p.answer)}</div>
+          {@const turnOpt = extractInteractiveOptions(p.answer)}
+          <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+          <div class="md out" onclick={onRichClick}>{@html renderMarkdown(turnOpt.body)}</div>
           <div class="turn-tools">
-            <SpeakButton id={`turn-${i}`} text={p.answer} label="朗读" title="朗读此条 AI 回复" />
+            <SpeakButton id={`turn-${i}`} text={turnOpt.body || p.answer} label="朗读" title="朗读此条 AI 回复" />
             <button
               class="turn-regen"
               onclick={() => regenerateTurn(i)}
@@ -581,9 +611,34 @@
       {/if}
 
       <!-- 流式正文输出 -->
-      {#if currentParsed.answer || (!currentParsed.thinking && !currentParsed.think)}
-        <div class="md out">
-          {@html renderMarkdown(currentParsed.answer)}{#if stage === 'streaming' && !currentParsed.thinking}<span class="caret">▍</span>{/if}
+      {#if currentOpt.body || (!currentParsed.thinking && !currentParsed.think)}
+        <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+        <div class="md out" onclick={onRichClick}>
+          {@html renderMarkdown(currentOpt.body)}{#if stage === 'streaming' && !currentParsed.thinking && !currentOpt.optionsPending}<span class="caret">▍</span>{/if}
+        </div>
+      {/if}
+
+      {#if stage === 'streaming' && currentOpt.optionsPending}
+        <div class="interactive-options-pending">
+          <span class="pulse-dot"></span>
+          <span>✨ 正在生成互动选项…</span>
+        </div>
+      {:else if stage === 'done' && currentOpt.options.length > 0}
+        <div class="interactive-options">
+          <div class="interactive-options-head">✨ 点击快速继续对话</div>
+          <div class="interactive-options-list">
+            {#each currentOpt.options as opt (opt)}
+              <button
+                type="button"
+                class="opt-chip"
+                disabled={busy}
+                onclick={() => submitQuestion(opt)}
+              >
+                <span>{opt}</span>
+                <span class="opt-chip-arrow">→</span>
+              </button>
+            {/each}
+          </div>
         </div>
       {/if}
 

@@ -22,7 +22,13 @@
     REASONING_LEVELS,
     type ReasoningEffort,
   } from '$lib/core/agents';
-  import { renderMarkdown } from '$lib/core/markdown';
+  import {
+    attachRichFrameResizeListener,
+    extractInteractiveOptions,
+    handleRichContentClick,
+    renderMarkdown,
+  } from '$lib/core/markdown';
+  import { getBuiltinChatSkillsPrompt } from '$lib/core/skills';
   import { stopSpeak, tts } from '$lib/core/tts.svelte';
   import GpuBusy from '$lib/components/GpuBusy.svelte';
   import SpeakButton from '$lib/components/SpeakButton.svelte';
@@ -98,10 +104,20 @@
   // UI 交互状态
   let status = $state<StatusInfo | null>(null);
   let pinned = $state(false);
+  let sidebarCollapsed = $state(false);
   let previewAttachment = $state<ChatAttachment | null>(null);
   let openThinks = $state<Record<string, boolean>>({});
   let streamingThinkOpen = $state(false);
   let copiedId = $state<string | number>('');
+
+  function toggleSidebar() {
+    sidebarCollapsed = !sidebarCollapsed;
+    try {
+      localStorage.setItem('minibot_sidebar_collapsed', sidebarCollapsed ? '1' : '0');
+    } catch {
+      /* 忽略存储异常 */
+    }
+  }
 
   // 在线版本更新提示状态
   let updateInfo = $state<UpdateInfo | null>(null);
@@ -519,6 +535,12 @@
       systemBlocks.push(soulPrompt.trim());
     }
 
+    // 注入内置聊天框技能（让智能体了解聊天框原生支持 SVG / HTML / 图片 / 音频 / 视频渲染）
+    const builtinSkillsPrompt = getBuiltinChatSkillsPrompt();
+    if (builtinSkillsPrompt) {
+      systemBlocks.push(builtinSkillsPrompt);
+    }
+
     // 当用户点亮【🧠 知识库】时，注入专属系统指令，引导 AI 建立「先查阅知识库」的思考思维
     if (isKbEnabled) {
       systemBlocks.push(`【miniBot 专属知识库智能体模式已激活】
@@ -568,9 +590,10 @@
         out.push({ role: 'user', content: parts });
       } else if (m.role === 'assistant') {
         const parsed = splitThink(m.content);
+        const optParsed = extractInteractiveOptions(parsed.answer);
         const msgObj: ChatMessage = {
           role: 'assistant',
-          content: parsed.answer,
+          content: optParsed.body || parsed.answer,
         };
         if (parsed.think) {
           msgObj.reasoning_content = parsed.think;
@@ -625,6 +648,13 @@
     }
 
     await runStream(force);
+  }
+
+  function sendInteractiveOption(optionText: string) {
+    const q = optionText.trim();
+    if (!q || busy || parsingMedia) return;
+    inputText = q;
+    void sendMessage(false);
   }
 
   /**
@@ -838,6 +868,20 @@
   }
 
   function handleContentClick(e: MouseEvent, hits?: KbSearchHit[] | null) {
+    // 优先处理富媒体卡片交互（SVG/HTML 预览与源码切换、复制、下载、点击图片放大）
+    if (
+      handleRichContentClick(e, {
+        onCopy: (text) => {
+          void ipc.copyText(text);
+        },
+        onPreviewImage: (src, alt) => {
+          lightboxImg = { src, title: alt || '图片预览', path: '' };
+        },
+      })
+    ) {
+      return;
+    }
+
     const target = (e.target as HTMLElement)?.closest('.kb-cite-link');
     if (target && hits && hits.length > 0) {
       e.preventDefault();
@@ -932,7 +976,8 @@
 
   async function copyReply(id: string | number, raw: string) {
     const clean = splitThink(raw).answer || raw.replace(/<think>[\s\S]*?<\/think>/g, '').trim();
-    await ipc.copyText(clean);
+    const body = extractInteractiveOptions(clean).body || clean;
+    await ipc.copyText(body);
     copiedId = id;
     setTimeout(() => {
       if (copiedId === id) copiedId = '';
@@ -993,6 +1038,12 @@
 
   onMount(() => {
     openedAt = Date.now();
+    try {
+      sidebarCollapsed = localStorage.getItem('minibot_sidebar_collapsed') === '1';
+    } catch {
+      /* ignore */
+    }
+    const unRichResize = attachRichFrameResizeListener();
     void tick().then(() => {
       requestAnimationFrame(() => {
         void ipc.launcherReady().catch(() => {});
@@ -1064,6 +1115,7 @@
     ipc.kbQueueStatus().then((q) => applyKbQueue(q, true)).catch(() => {});
     const unKbQ = onKbQueueUpdate((q) => applyKbQueue(q, false));
     return () => {
+      unRichResize();
       unP.then((f) => f());
       unC.then((f) => f());
       unS.then((f) => f());
@@ -1075,9 +1127,16 @@
 
 <svelte:window
   onkeydown={(e) => {
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'b') {
+      e.preventDefault();
+      toggleSidebar();
+      return;
+    }
     if (e.key === 'Escape') {
       e.preventDefault();
-      if (previewAttachment) {
+      if (lightboxImg) {
+        lightboxImg = null;
+      } else if (previewAttachment) {
         previewAttachment = null;
       } else {
         closeWindow();
@@ -1105,8 +1164,8 @@
     </div>
   {/if}
 
-  <!-- 左侧：永久聊天记录 + 底部设置图标 -->
-  <aside class="sidebar">
+  <!-- 左侧：永久聊天记录 + 底部设置图标（支持折叠隐藏） -->
+  <aside class="sidebar" class:collapsed={sidebarCollapsed} aria-hidden={sidebarCollapsed}>
     <div class="side-top" data-tauri-drag-region>
       <button class="new-chat-btn" onclick={createNewSession} disabled={busy}>
         <span class="plus">＋</span>
@@ -1188,6 +1247,39 @@
   <!-- 右侧：聊天显示区域 + 下方极简聊天框 -->
   <main class="chat-main">
     <header class="chat-header" onmousedown={startWindowDrag}>
+      <div class="header-left no-drag" onmousedown={(e) => e.stopPropagation()}>
+        <button
+          type="button"
+          class="win-btn sidebar-toggle-btn"
+          class:active={sidebarCollapsed}
+          onclick={toggleSidebar}
+          title={sidebarCollapsed ? '展开左侧会话栏 (Ctrl+B)' : '折叠左侧会话栏 (Ctrl+B)'}
+        >
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" style="pointer-events:none">
+            <rect x="3" y="3" width="18" height="18" rx="2.5" />
+            <line x1="9" y1="3" x2="9" y2="21" />
+            {#if sidebarCollapsed}
+              <polyline points="13 9 16 12 13 15" />
+            {:else}
+              <polyline points="15 9 12 12 15 15" />
+            {/if}
+          </svg>
+        </button>
+        {#if sidebarCollapsed}
+          <button
+            type="button"
+            class="win-btn"
+            onclick={createNewSession}
+            disabled={busy}
+            title="新建对话"
+          >
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" style="pointer-events:none">
+              <line x1="12" y1="5" x2="12" y2="19" />
+              <line x1="5" y1="12" x2="19" y2="12" />
+            </svg>
+          </button>
+        {/if}
+      </div>
       <div class="header-drag" data-tauri-drag-region>
         <div class="chat-title" data-tauri-drag-region>
           {currentSession?.title ?? '新对话'}
@@ -1331,6 +1423,7 @@
           </div>
         {:else if msg.role === 'assistant'}
           {@const parsed = splitThink(msg.content)}
+          {@const optParsed = extractInteractiveOptions(parsed.answer)}
           {@const key = String(msg.id ?? i)}
           <div class="msg-row assistant">
             <div class="ai-card">
@@ -1350,8 +1443,27 @@
                 class="md selectable"
                 onclick={(e) => handleContentClick(e, msg.kb_hits)}
               >
-                {@html renderMarkdown(parsed.answer, msg.kb_hits)}
+                {@html renderMarkdown(optParsed.body, msg.kb_hits)}
               </div>
+
+              {#if i === messages.length - 1 && !busy && optParsed.options.length > 0}
+                <div class="interactive-options">
+                  <div class="interactive-options-head">✨ 点击快速继续对话</div>
+                  <div class="interactive-options-list">
+                    {#each optParsed.options as opt (opt)}
+                      <button
+                        type="button"
+                        class="opt-chip"
+                        disabled={busy || parsingMedia}
+                        onclick={() => sendInteractiveOption(opt)}
+                      >
+                        <span>{opt}</span>
+                        <span class="opt-chip-arrow">→</span>
+                      </button>
+                    {/each}
+                  </div>
+                </div>
+              {/if}
 
               {#if getCitedImageHits(parsed.answer, msg.kb_hits).length > 0}
                 <div class="kb-gallery-box">
@@ -1499,7 +1611,7 @@
               <div class="ai-toolbar" class:visible={tts.activeId === `msg-${key}`}>
                 <SpeakButton
                   id={`msg-${key}`}
-                  text={parsed.answer || msg.content}
+                  text={optParsed.body || parsed.answer || msg.content}
                   label="朗读"
                   title="使用 Edge TTS 朗读此条 AI 回复"
                 />
@@ -1573,12 +1685,19 @@
             {/if}
 
             {#if streamParsed.answer}
+              {@const streamOpt = extractInteractiveOptions(streamParsed.answer)}
               <div
                 class="md selectable"
                 onclick={(e) => handleContentClick(e, lastKnowledgeHits)}
               >
-                {@html renderMarkdown(streamParsed.answer, lastKnowledgeHits)}
+                {@html renderMarkdown(streamOpt.body, lastKnowledgeHits)}
               </div>
+              {#if streamOpt.optionsPending}
+                <div class="interactive-options-pending">
+                  <span class="pulse-dot"></span>
+                  <span>✨ 正在生成互动选项…</span>
+                </div>
+              {/if}
 
               {#if getCitedImageHits(streamParsed.answer, lastKnowledgeHits).length > 0}
                 <div class="kb-gallery-box">
@@ -1949,20 +2068,24 @@
       <div class="lightbox-inner" onclick={(e) => e.stopPropagation()} role="presentation">
         <div class="lightbox-head">
           <b>🖼️ {lightboxImg.title}</b>
-          <span class="lightbox-info" title={lightboxImg.path}>{lightboxImg.path}</span>
+          {#if lightboxImg.path}
+            <span class="lightbox-info" title={lightboxImg.path}>{lightboxImg.path}</span>
+          {/if}
           <span class="spacer"></span>
-          <button
-            type="button"
-            class="src-act-btn"
-            style="padding: 3px 10px; font-size: 11px;"
-            onclick={() => {
-              ipc.kbRevealFile(lightboxImg!.path);
-              flashMsg('📂 已在资源管理器中定位原图');
-            }}
-            title="在文件夹中定位此图片"
-          >
-            📂 定位原图
-          </button>
+          {#if lightboxImg.path}
+            <button
+              type="button"
+              class="src-act-btn"
+              style="padding: 3px 10px; font-size: 11px;"
+              onclick={() => {
+                ipc.kbRevealFile(lightboxImg!.path);
+                flashMsg('📂 已在资源管理器中定位原图');
+              }}
+              title="在文件夹中定位此图片"
+            >
+              📂 定位原图
+            </button>
+          {/if}
           <button class="win-btn close" onclick={() => (lightboxImg = null)}>✕</button>
         </div>
         <img src={lightboxImg.src} alt={lightboxImg.title} />
@@ -2026,6 +2149,14 @@
     flex-direction: column;
     border-right: 1px solid var(--border);
     background: var(--panel);
+    overflow: hidden;
+    transition: width 0.2s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.16s ease, border-color 0.16s ease;
+  }
+  .sidebar.collapsed {
+    width: 0;
+    opacity: 0;
+    border-right-color: transparent;
+    pointer-events: none;
   }
   .side-top {
     padding: 14px 12px 10px;
@@ -2166,12 +2297,20 @@
   }
   .chat-header {
     height: 42px;
-    padding: 0 10px 0 16px;
+    padding: 0 10px 0 10px;
     display: flex;
     align-items: center;
     justify-content: space-between;
+    gap: 6px;
     border-bottom: 1px solid var(--border);
     flex-shrink: 0;
+  }
+  .header-left {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    flex-shrink: 0;
+    -webkit-app-region: no-drag;
   }
   .header-drag {
     flex: 1;

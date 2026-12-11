@@ -257,3 +257,290 @@ textarea {
   border-left: 2.5px solid var(--border);
   color: var(--fg-dim);
 }
+.md hr {
+  border: none;
+  border-top: 1px solid var(--border);
+  margin: 0.8em 0;
+}
+.md kbd {
+  display: inline-block;
+  padding: 1px 5px;
+  font-size: 0.85em;
+  font-family: 'Cascadia Code', 'JetBrains Mono', Consolas, monospace;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-bottom-width: 2px;
+  border-radius: 4px;
+}
+.md mark {
+  background: color-mix(in srgb, var(--warn) 28%, transparent);
+  color: inherit;
+  padding: 0 3px;
+  border-radius: 3px;
+}
+.md details {
+  margin: 0.5em 0;
+  padding: 6px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--panel) 60%, transparent);
+}
+.md details > summary {
+  cursor: pointer;
+  font-weight: 500;
+  color: var(--fg);
+}
+
+/* 代码块语言角标 */
+.md .md-code-wrap {
+  position: relative;
+  margin: 0.55em 0;
+}
+.md .md-code-wrap > pre {
+  margin: 0;
+}
+.md .code-lang-tag {
+  position: absolute;
+  top: 6px;
+  right: 8px;
+  font-size: 10.5px;
+  line-height: 1;
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: var(--bg-solid);
+  border: 1px solid var(--border);
+  color: var(--fg-dim);
+  opacity: 0.85;
+  pointer-events: none;
+  text-transform: uppercase;
+}
+
+/* 富媒体渲染卡片（SVG / HTML 沙箱预览） */
+.md .rich-card {
+  margin: 0.65em 0;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--panel);
+  overflow: hidden;
+}
+.md .rich-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--border);
+  background: color-mix(in srgb, var(--panel-elevated) 75%, var(--panel));
+  font-size: 12px;
+}
+.md .rich-badge {
+  font-weight: 550;
+  color: var(--fg);
+  font-size: 11.5px;
+  white-space: nowrap;
+}
+.md .rich-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 6px;
+  background: var(--bg-solid);
+  border: 1px solid var(--border);
+}
+.md .rich-tab-btn {
+  border: none;
+  background: transparent;
+  color: var(--fg-dim);
+  font-size: 11px;
+  padding: 2px 8px;
+  border-radius: 4px;
+  cursor: pointer;
+  line-height: 1.4;
+}
+.md .rich-tab-btn:hover {
+  color: var(--fg);
+  background: var(--hover);
+}
+.md .rich-tab-btn.active {
+  background: var(--accent);
+  color: var(--accent-fg);
+  font-weight: 500;
+}
+.md .rich-ops {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.md .rich-op-btn {
+  border: 1px solid var(--border);
+  background: var(--bg-solid);
+  color: var(--fg-dim);
+  font-size: 11px;
+  padding: 2px 8px;
+  border-radius: 5px;
+  cursor: pointer;
+  line-height: 1.4;
+}
+.md .rich-op-btn:hover {
+  color: var(--fg);
+  border-color: var(--accent-blue);
+  background: var(--hover);
+}
+.md .rich-pane[hidden] {
+  display: none !important;
+}
+.md .rich-pane-code pre {
+  margin: 0;
+  border: none;
+  border-radius: 0;
+  max-height: 360px;
+}
+.md .rich-svg-stage {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  overflow: auto;
+  background:
+    radial-gradient(circle at 1px 1px, color-mix(in srgb, var(--fg) 8%, transparent) 1px, transparent 0)
+    0 0 / 14px 14px,
+    var(--bg-solid);
+}
+.md .rich-svg-stage svg {
+  max-width: 100%;
+  height: auto;
+  display: block;
+}
+.md .rich-html-frame {
+  display: block;
+  width: 100%;
+  height: 240px;
+  min-height: 100px;
+  max-height: 640px;
+  border: none;
+  background: var(--bg-solid);
+  resize: vertical;
+}
+.md .rich-card.rich-pending pre {
+  margin: 0;
+  border: none;
+  border-radius: 0;
+  max-height: 260px;
+  opacity: 0.85;
+}
+
+/* 图片 / 音频 / 视频标签渲染 */
+.md .md-img-wrap {
+  display: inline-block;
+  margin: 6px 4px 6px 0;
+  max-width: 100%;
+  vertical-align: middle;
+}
+.md img.md-img {
+  display: block;
+  max-width: 100%;
+  max-height: 420px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  object-fit: contain;
+  cursor: zoom-in;
+  background: var(--panel);
+  transition: transform 0.15s ease, box-shadow 0.15s ease;
+}
+.md img.md-img:hover {
+  box-shadow: var(--shadow);
+}
+.md .md-audio-wrap {
+  margin: 8px 0;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--panel);
+}
+.md audio.md-audio {
+  display: block;
+  width: 100%;
+  height: 36px;
+  outline: none;
+}
+.md .md-video-wrap {
+  margin: 8px 0;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  overflow: hidden;
+  background: #000;
+  max-width: 100%;
+}
+.md video.md-video {
+  display: block;
+  width: 100%;
+  max-height: 420px;
+  background: #000;
+}
+
+/* 智能体每轮互动选项按钮组（点击直接发送开启下一轮对话） */
+.interactive-options {
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.interactive-options-head {
+  font-size: 11.5px;
+  color: var(--fg-dim);
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+.interactive-options-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.opt-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 11px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--accent-blue) 26%, var(--border));
+  background: color-mix(in srgb, var(--accent-blue) 7%, var(--panel));
+  color: var(--fg);
+  font-size: 12.5px;
+  line-height: 1.35;
+  text-align: left;
+  white-space: normal;
+  cursor: pointer;
+  transition: background-color 0.15s ease, border-color 0.15s ease, transform 0.15s ease, color 0.15s ease;
+}
+.opt-chip:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--accent-blue) 16%, var(--panel));
+  border-color: var(--accent-blue);
+  color: var(--accent-blue);
+  transform: translateY(-1px);
+}
+.opt-chip:active:not(:disabled) {
+  transform: translateY(0) scale(0.98);
+}
+.opt-chip-arrow {
+  font-size: 12px;
+  opacity: 0.65;
+  flex-shrink: 0;
+  transition: transform 0.15s ease, opacity 0.15s ease;
+}
+.opt-chip:hover:not(:disabled) .opt-chip-arrow {
+  opacity: 1;
+  transform: translateX(2px);
+}
+.interactive-options-pending {
+  margin-top: 8px;
+  font-size: 11.5px;
+  color: var(--fg-dim);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  opacity: 0.85;
+}

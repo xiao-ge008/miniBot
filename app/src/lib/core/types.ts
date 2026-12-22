@@ -133,6 +133,7 @@ export interface ModelParams {
   spec_draft_n_max?: number;
   spec_draft_p_min?: string;
   extra_args: string;
+  engine_backend?: 'llama' | 'polystrata';
 }
 
 export interface CustomLocalModel {
@@ -211,6 +212,7 @@ export interface Settings {
     spec_draft_n_max?: number;
     spec_draft_p_min?: string;
     extra_args: string;
+    engine_backend?: 'llama' | 'polystrata';
     model_params?: Record<string, ModelParams>;
     custom_models?: CustomLocalModel[];
     api_enabled: boolean;
@@ -428,6 +430,8 @@ export interface EngineOverview {
   engine_dir: string;
   models_dir: string;
   mirror: string;
+  polystrata_installed?: boolean;
+  polystrata_dir?: string;
   hardware: HardwareInfo;
   models: ModelCard[];
 }

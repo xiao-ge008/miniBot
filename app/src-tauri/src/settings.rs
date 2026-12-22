@@ -80,6 +80,8 @@ pub struct ModelParams {
     pub spec_draft_p_min: String,
     /// 额外启动参数（如 --threads 8）
     pub extra_args: String,
+    /// 本地推理引擎后端："llama"（默认） | "polystrata"（仅 N 卡专属 Qwen4/MoE 极速引擎）
+    pub engine_backend: String,
 }
 
 pub fn normalize_reasoning_effort(v: &str) -> String {
@@ -134,6 +136,10 @@ impl ModelParams {
             .filter(|v| v.is_finite() && *v >= 0.0 && *v <= 1.0)
             .map(|v| format!("{v:.2}"))
             .unwrap_or_default();
+        let engine_backend = match self.engine_backend.trim().to_lowercase().as_str() {
+            "polystrata" => "polystrata".into(),
+            _ => "llama".into(),
+        };
         Self {
             ctx: self.ctx.max(2048),
             ngl: self.ngl.clamp(0, 999),
@@ -161,6 +167,7 @@ impl ModelParams {
             spec_draft_n_max: self.spec_draft_n_max.min(64),
             spec_draft_p_min,
             extra_args: self.extra_args.trim().to_string(),
+            engine_backend,
         }
     }
 }
@@ -194,6 +201,7 @@ impl Default for ModelParams {
             spec_draft_n_max: 0,
             spec_draft_p_min: String::new(),
             extra_args: String::new(),
+            engine_backend: "llama".into(),
         }
     }
 }
@@ -275,6 +283,8 @@ pub struct LlmSettings {
     pub spec_draft_n_max: u32,
     pub spec_draft_p_min: String,
     pub extra_args: String,
+    /// 当前激活模型使用的本地推理引擎后端："llama" | "polystrata"
+    pub engine_backend: String,
     /// 每个模型（如 q4m / q2s / custom_xxx）各自独立的参数配置
     pub model_params: std::collections::HashMap<String, ModelParams>,
     /// 用户自定义的多个本地模型列表
@@ -351,6 +361,7 @@ impl Default for LlmSettings {
             spec_draft_n_max: 0,
             spec_draft_p_min: String::new(),
             extra_args: String::new(),
+            engine_backend: "llama".into(),
             model_params: std::collections::HashMap::new(),
             custom_models: Vec::new(),
             api_enabled: false,

@@ -263,6 +263,7 @@ pub fn run() {
             commands::engine_pick_gguf_file,
             commands::engine_download_model,
             commands::engine_download_runtime,
+            commands::engine_download_polystrata,
             commands::engine_cancel_download,
             commands::gpu_snapshot,
             commands::capture_ready,

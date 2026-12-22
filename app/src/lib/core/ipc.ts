@@ -550,6 +550,11 @@ export const ipc = {
     ch.onmessage = onProgress;
     return invoke<EngineOverview>('engine_download_runtime', { backend, onProgress: ch });
   },
+  engineDownloadPolystrata: (onProgress: (p: DownloadProgress) => void) => {
+    const ch = new Channel<DownloadProgress>();
+    ch.onmessage = onProgress;
+    return invoke<EngineOverview>('engine_download_polystrata', { onProgress: ch });
+  },
   engineCancelDownload: () => invoke<void>('engine_cancel_download'),
   gpuSnapshot: () => invoke<GpuSnapshot>('gpu_snapshot'),
 

@@ -82,6 +82,8 @@ pub struct EngineOverview {
     pub engine_dir: String,
     pub models_dir: String,
     pub mirror: String,
+    pub polystrata_installed: bool,
+    pub polystrata_dir: String,
     pub hardware: HardwareInfo,
     pub models: Vec<ModelCard>,
 }
@@ -594,6 +596,7 @@ fn apply_params_to_llm(llm: &mut crate::settings::LlmSettings, params: &crate::s
     llm.spec_draft_n_max = p.spec_draft_n_max;
     llm.spec_draft_p_min = p.spec_draft_p_min;
     llm.extra_args = p.extra_args;
+    llm.engine_backend = p.engine_backend;
 }
 
 pub async fn get_overview(app: &AppHandle) -> EngineOverview {
@@ -822,6 +825,9 @@ pub async fn get_overview(app: &AppHandle) -> EngineOverview {
         }
     }
 
+    let polystrata_dir = resolve_polystrata_dir(app, &engine_dir);
+    let polystrata_installed = is_polystrata_installed(&polystrata_dir);
+
     EngineOverview {
         engine_installed,
         engine_version,
@@ -829,6 +835,8 @@ pub async fn get_overview(app: &AppHandle) -> EngineOverview {
         engine_dir: engine_dir.to_string_lossy().into(),
         models_dir: models_dir.to_string_lossy().into(),
         mirror: if s.llm.mirror.is_empty() { "modelscope".into() } else { s.llm.mirror },
+        polystrata_installed,
+        polystrata_dir: polystrata_dir.to_string_lossy().into(),
         hardware: hw,
         models,
     }
@@ -905,7 +913,8 @@ pub async fn update_model_params(
             || s.llm.spec_draft_ngl != clean_params.spec_draft_ngl
             || s.llm.spec_draft_n_max != clean_params.spec_draft_n_max
             || s.llm.spec_draft_p_min != clean_params.spec_draft_p_min
-            || s.llm.extra_args != clean_params.extra_args;
+            || s.llm.extra_args != clean_params.extra_args
+            || s.llm.engine_backend != clean_params.engine_backend;
         apply_params_to_llm(&mut s.llm, &clean_params);
     }
     st.settings.set(s)?;
@@ -2137,6 +2146,263 @@ pub async fn download_engine(
         total_mb: 0.0,
         percent: 100,
         message: "✓ 本地推理引擎安装/更新完成".into(),
+    });
+
+    Ok(get_overview(app).await)
+}
+
+/// 解析 PolyStrata 引擎目录：优先复用已存在的项目/同级目录，否则落在可写本地数据目录。
+pub fn resolve_polystrata_dir(app: &AppHandle, engine_dir: &Path) -> PathBuf {
+    let sibling = engine_dir
+        .parent()
+        .map(|p| p.join("polystrata"))
+        .unwrap_or_else(|| PathBuf::from("polystrata"));
+    if is_polystrata_installed(&sibling) {
+        return sibling;
+    }
+    if let Ok(local) = app.path().app_local_data_dir() {
+        let local_poly = local.join("polystrata");
+        if is_polystrata_installed(&local_poly) {
+            return local_poly;
+        }
+        return local_poly;
+    }
+    sibling
+}
+
+/// 判断 PolyStrata 引擎与轻量 Python HTTP 服务是否均已就绪。
+pub fn is_polystrata_installed(dir: &Path) -> bool {
+    let exe_name = if cfg!(windows) { "strata-poly.exe" } else { "strata-poly" };
+    let py_venv = if cfg!(windows) {
+        dir.join(".venv").join("Scripts").join("python.exe")
+    } else {
+        dir.join(".venv").join("bin").join("python")
+    };
+    dir.join(exe_name).exists()
+        && dir.join("terminal").join("serve").join("server.py").exists()
+        && py_venv.exists()
+}
+
+fn find_system_python() -> Option<(String, Vec<String>)> {
+    let candidates: &[(&str, &[&str])] = if cfg!(windows) {
+        &[("python", &[]), ("py", &["-3"])]
+    } else {
+        &[("python3", &[]), ("python", &[])]
+    };
+    for (bin, extra) in candidates {
+        let mut cmd = std::process::Command::new(bin);
+        cmd.args(*extra).arg("--version");
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x0800_0000);
+        }
+        if let Ok(out) = cmd.output() {
+            if out.status.success() {
+                let ver = String::from_utf8_lossy(&out.stdout);
+                if ver.contains("Python 3.") {
+                    return Some((
+                        (*bin).to_string(),
+                        extra.iter().map(|s| (*s).to_string()).collect(),
+                    ));
+                }
+            }
+        }
+    }
+    None
+}
+
+fn copy_dir_recursive(src: &Path, dst: &Path) -> anyhow::Result<()> {
+    std::fs::create_dir_all(dst)?;
+    for entry in std::fs::read_dir(src)? {
+        let entry = entry?;
+        let ty = entry.file_type()?;
+        let to = dst.join(entry.file_name());
+        if ty.is_dir() {
+            copy_dir_recursive(&entry.path(), &to)?;
+        } else {
+            std::fs::copy(entry.path(), &to)?;
+        }
+    }
+    Ok(())
+}
+
+/// 一键下载并安装 PolyStrata 极速引擎（仅限 NVIDIA 显卡）
+pub async fn download_polystrata(
+    app: &AppHandle,
+    on_prog: Channel<DownloadProgress>,
+) -> anyhow::Result<EngineOverview> {
+    let hw = detect_hardware();
+    if hw.gpu_vendor != "nvidia" {
+        anyhow::bail!("PolyStrata 极速引擎目前仅支持 NVIDIA 显卡设备");
+    }
+
+    let (sys_py, sys_py_args) = find_system_python().ok_or_else(|| {
+        anyhow::anyhow!("未检测到 Python 3 环境，请先安装 Python 3.10+ 后再安装 PolyStrata 引擎")
+    })?;
+
+    let cancel = Arc::new(AtomicBool::new(false));
+    *cancel_slot().lock().unwrap() = Some(cancel.clone());
+
+    let st = app.state::<crate::AppState>();
+    st.llm.release(app, crate::llm::Status::Released, "安装 PolyStrata 引擎").await;
+    let s = st.settings.get();
+    let engine_dir = resolve_writable_engine_dir(app, &s.llm.server_path);
+    let poly_dir = resolve_polystrata_dir(app, &engine_dir);
+    std::fs::create_dir_all(&poly_dir)?;
+
+    let _ = on_prog.send(DownloadProgress {
+        target: "polystrata".into(),
+        stage: "downloading".into(),
+        file: "查询 PolyStrata 最新版本…".into(),
+        downloaded_mb: 0.0,
+        total_mb: 0.0,
+        percent: 2,
+        message: "正在查询 GitHub 最新 PolyStrata 构建…".into(),
+    });
+
+    let client = reqwest::Client::builder()
+        .user_agent("miniBot/1.0")
+        .timeout(Duration::from_secs(20))
+        .build()?;
+    let rel: serde_json::Value = client
+        .get("https://api.github.com/repos/simplexai-labs/PolyStrata/releases/latest")
+        .send()
+        .await?
+        .json()
+        .await?;
+
+    let mut asset_name = String::new();
+    let mut asset_url = String::new();
+    if let Some(assets) = rel.get("assets").and_then(|v| v.as_array()) {
+        for a in assets {
+            let name = a.get("name").and_then(|v| v.as_str()).unwrap_or("");
+            let matched = if cfg!(windows) {
+                name.starts_with("strata-poly-windows-x64-")
+                    && !name.contains("-hip-")
+                    && name.ends_with(".zip")
+            } else {
+                name.starts_with("strata-poly-linux-x64-cuda") && name.ends_with(".tar.gz")
+            };
+            if matched {
+                asset_name = name.to_string();
+                asset_url = a
+                    .get("browser_download_url")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                break;
+            }
+        }
+    }
+    if asset_url.is_empty() {
+        anyhow::bail!("未在 PolyStrata 最新 Release 中找到适配当前系统的 CUDA 引擎包");
+    }
+
+    let ext = if asset_name.ends_with(".tar.gz") { "tar.gz" } else { "zip" };
+    let bin_archive = poly_dir.join(format!("strata_bin.{ext}"));
+    download_github_with_proxy(&asset_url, &bin_archive, "polystrata", &asset_name, &cancel, &on_prog).await?;
+
+    let _ = on_prog.send(DownloadProgress {
+        target: "polystrata".into(),
+        stage: "extracting".into(),
+        file: asset_name.clone(),
+        downloaded_mb: 0.0,
+        total_mb: 0.0,
+        percent: 55,
+        message: "正在解压 PolyStrata 引擎二进制…".into(),
+    });
+    extract_archive_to_dir(&bin_archive, &poly_dir)?;
+    let _ = std::fs::remove_file(&bin_archive);
+
+    let repo_zip = poly_dir.join("polystrata_repo.zip");
+    download_github_with_proxy(
+        "https://github.com/simplexai-labs/PolyStrata/archive/refs/heads/main.zip",
+        &repo_zip,
+        "polystrata",
+        "PolyStrata terminal 服务组件",
+        &cancel,
+        &on_prog,
+    )
+    .await?;
+
+    let _ = on_prog.send(DownloadProgress {
+        target: "polystrata".into(),
+        stage: "extracting".into(),
+        file: "terminal/".into(),
+        downloaded_mb: 0.0,
+        total_mb: 0.0,
+        percent: 75,
+        message: "正在部署 HTTP 服务层与初始化轻量 Python 环境…".into(),
+    });
+
+    let tmp_repo = poly_dir.join("_repo_tmp");
+    let _ = std::fs::remove_dir_all(&tmp_repo);
+    extract_archive_to_dir(&repo_zip, &tmp_repo)?;
+    let _ = std::fs::remove_file(&repo_zip);
+    if let Ok(entries) = std::fs::read_dir(&tmp_repo) {
+        for e in entries.flatten() {
+            let term_src = e.path().join("terminal");
+            if term_src.is_dir() {
+                let term_dst = poly_dir.join("terminal");
+                let _ = std::fs::remove_dir_all(&term_dst);
+                copy_dir_recursive(&term_src, &term_dst)?;
+                break;
+            }
+        }
+    }
+    let _ = std::fs::remove_dir_all(&tmp_repo);
+
+    let venv_dir = poly_dir.join(".venv");
+    let venv_py = if cfg!(windows) {
+        venv_dir.join("Scripts").join("python.exe")
+    } else {
+        venv_dir.join("bin").join("python")
+    };
+    if !venv_py.exists() {
+        let mut cmd = tokio::process::Command::new(&sys_py);
+        cmd.args(&sys_py_args).arg("-m").arg("venv").arg(&venv_dir);
+        #[cfg(windows)]
+        cmd.creation_flags(0x0800_0000);
+        let st_out = cmd.output().await?;
+        if !st_out.status.success() {
+            anyhow::bail!("创建 PolyStrata 虚拟环境失败：{}", String::from_utf8_lossy(&st_out.stderr));
+        }
+    }
+
+    let _ = on_prog.send(DownloadProgress {
+        target: "polystrata".into(),
+        stage: "extracting".into(),
+        file: "Python 依赖包".into(),
+        downloaded_mb: 0.0,
+        total_mb: 0.0,
+        percent: 88,
+        message: "正在安装轻量依赖 (numpy / jinja2 / pillow 等)…".into(),
+    });
+
+    let mut pip_cmd = tokio::process::Command::new(&venv_py);
+    pip_cmd
+        .args(["-m", "pip", "install", "--quiet", "--disable-pip-version-check"])
+        .args(["numpy", "jinja2", "regex", "pyyaml", "pillow", "psutil", "requests", "markupsafe", "certifi", "charset-normalizer", "idna", "urllib3", "colorama"]);
+    #[cfg(windows)]
+    pip_cmd.creation_flags(0x0800_0000);
+    let pip_out = pip_cmd.output().await?;
+    if !pip_out.status.success() {
+        anyhow::bail!("安装 PolyStrata Python 依赖失败：{}", String::from_utf8_lossy(&pip_out.stderr));
+    }
+
+    if !is_polystrata_installed(&poly_dir) {
+        anyhow::bail!("PolyStrata 安装不完整，请检查目录 {}", poly_dir.display());
+    }
+
+    let _ = on_prog.send(DownloadProgress {
+        target: "polystrata".into(),
+        stage: "done".into(),
+        file: String::new(),
+        downloaded_mb: 0.0,
+        total_mb: 0.0,
+        percent: 100,
+        message: "✓ PolyStrata 极速引擎安装完成".into(),
     });
 
     Ok(get_overview(app).await)

@@ -329,20 +329,36 @@ impl LlmManager {
     }
 
     async fn spawn(&self, app: &AppHandle, cfg: &LlmSettings) -> Result<(), LlmError> {
-        let server = std::path::Path::new(&cfg.server_path);
-        if !server.exists() {
-            return Err(LlmError::Other {
-                message: "尚未安装本地推理引擎，请在「设置 → 模型 → 本地模型」中下载引擎，或在「模型 API」中开启云端模型。".into(),
-            });
-        }
         if !std::path::Path::new(&cfg.model_path).exists() {
             return Err(LlmError::Other {
                 message: "尚未下载本地模型，请在「设置 → 模型 → 本地模型」中下载推荐模型，或在「模型 API」中开启云端模型。".into(),
             });
         }
 
-        let engine_dir = server.parent().unwrap_or(std::path::Path::new("."));
         let hw = crate::engine::detect_hardware();
+        let server = std::path::Path::new(&cfg.server_path);
+        let engine_dir = server.parent().unwrap_or(std::path::Path::new("."));
+
+        if cfg.engine_backend == "polystrata" {
+            if hw.gpu_vendor != "nvidia" {
+                return Err(LlmError::Other {
+                    message: "PolyStrata 极速引擎仅支持 NVIDIA 显卡设备，请切回 llama.cpp 引擎。".into(),
+                });
+            }
+            let poly_dir = crate::engine::resolve_polystrata_dir(app, engine_dir);
+            if !crate::engine::is_polystrata_installed(&poly_dir) {
+                return Err(LlmError::Other {
+                    message: "尚未安装 PolyStrata 极速引擎，请在「设置 → 模型 → 高级设置」中点击下载安装后再使用。".into(),
+                });
+            }
+            return self.spawn_polystrata(app, cfg, &poly_dir).await;
+        }
+
+        if !server.exists() {
+            return Err(LlmError::Other {
+                message: "尚未安装本地推理引擎，请在「设置 → 模型 → 本地模型」中下载引擎，或在「模型 API」中开启云端模型。".into(),
+            });
+        }
 
         // 跨硬件保护：在 AMD / Intel / 纯 CPU 机器上自动屏蔽残留的 ggml-cuda.dll，防止因缺少 nvcuda.dll 导致引擎启动失败
         let cuda_dll = engine_dir.join("ggml-cuda.dll");
@@ -590,6 +606,184 @@ impl LlmManager {
             }
             tokio::time::sleep(Duration::from_millis(150)).await;
         }
+    }
+
+    async fn spawn_polystrata(
+        &self,
+        app: &AppHandle,
+        cfg: &LlmSettings,
+        poly_dir: &std::path::Path,
+    ) -> Result<(), LlmError> {
+        let exe_name = if cfg!(windows) { "strata-poly.exe" } else { "strata-poly" };
+        let vision_name = if cfg!(windows) { "strata-vision.exe" } else { "strata-vision" };
+        let strata_exe = poly_dir.join(exe_name);
+        let terminal_dir = poly_dir.join("terminal");
+        let venv_py = if cfg!(windows) {
+            poly_dir.join(".venv").join("Scripts").join("python.exe")
+        } else {
+            poly_dir.join(".venv").join("bin").join("python")
+        };
+
+        // 1. 按模型路径生成稳定的 tokenizer 缓存目录，缺失时自动从 GGUF 提取
+        let mut h: u64 = 0xcbf29ce484222325;
+        for b in cfg.model_path.as_bytes() {
+            h ^= *b as u64;
+            h = h.wrapping_mul(0x100000001b3);
+        }
+        let tok_base = poly_dir.join("tokenizers").join(format!("{h:016x}"));
+        let tok_dir = tok_base.join("tokenizer");
+        if !tok_dir.join("vocab.json").exists() {
+            std::fs::create_dir_all(&tok_base)?;
+            let tok_script = terminal_dir.join("tools").join("strata_tokenizer.py");
+            let mut tcmd = Command::new(&venv_py);
+            tcmd.arg(&tok_script)
+                .arg("--gguf")
+                .arg(&cfg.model_path)
+                .arg("--out")
+                .arg(&tok_base)
+                .current_dir(&terminal_dir);
+            #[cfg(windows)]
+            tcmd.creation_flags(0x0800_0000);
+            let tout = tcmd.output().await.map_err(|e| LlmError::Other {
+                message: format!("PolyStrata 提取分词器失败：{e}"),
+            })?;
+            if !tout.status.success() || !tok_dir.join("vocab.json").exists() {
+                return Err(LlmError::Other {
+                    message: format!(
+                        "PolyStrata 提取模型分词器失败：{}",
+                        String::from_utf8_lossy(&tout.stderr)
+                    ),
+                });
+            }
+        }
+
+        // 2. 组装 strata-poly 参数
+        let kv_fmt = match cfg.kv_quant.trim().to_lowercase().as_str() {
+            "f16" | "fp16" | "bf16" => "fp16",
+            "q4_0" | "q4_1" | "iq4_nl" => "nvfp4",
+            _ => "q8_0",
+        };
+        let mut strata_args: Vec<String> = vec![
+            "--model".into(),
+            cfg.model_path.clone(),
+            "--max-context".into(),
+            cfg.ctx.max(2048).to_string(),
+            "--kv".into(),
+            kv_fmt.into(),
+        ];
+        let prof = poly_dir.join("profiles").join("qwen4exp-40x256.prof");
+        let lower_path = cfg.model_path.to_lowercase();
+        if (lower_path.contains("qwen4") || lower_path.contains("qwen3.8")) && prof.exists() {
+            strata_args.push("--expert-profile".into());
+            strata_args.push(prof.to_string_lossy().into_owned());
+        }
+        if cfg.threads > 0 {
+            strata_args.push("--threads".into());
+            strata_args.push(cfg.threads.to_string());
+        }
+        for tok in cfg.extra_args.split_whitespace() {
+            strata_args.push(tok.to_string());
+        }
+        if !strata_args.iter().any(|a| a == "--serve") {
+            strata_args.push("--serve".into());
+        }
+
+        let model_name = std::path::Path::new(&cfg.model_path)
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("polystrata-model")
+            .to_string();
+
+        let mut cfg_json = serde_json::json!({
+            "exe": strata_exe.to_string_lossy(),
+            "args": strata_args,
+            "cwd": poly_dir.to_string_lossy(),
+            "tokenizer": tok_dir.to_string_lossy(),
+            "model_name": model_name,
+        });
+        if !cfg.mmproj_path.is_empty()
+            && std::path::Path::new(&cfg.mmproj_path).exists()
+            && poly_dir.join(vision_name).exists()
+        {
+            cfg_json["vision"] = serde_json::json!({
+                "exe": poly_dir.join(vision_name).to_string_lossy(),
+                "mmproj": cfg.mmproj_path,
+                "model": cfg.model_path,
+            });
+        }
+
+        let cfg_path = poly_dir.join("run_cfg.json");
+        std::fs::write(&cfg_path, serde_json::to_string_pretty(&cfg_json)?)?;
+
+        let log_path = app.path().app_log_dir().unwrap_or_default().join("engine.log");
+        let _ = std::fs::create_dir_all(log_path.parent().unwrap());
+        let log = std::fs::File::create(&log_path)?;
+
+        let mut cmd = Command::new(&venv_py);
+        cmd.args([
+            "-m",
+            "serve.server",
+            "--engine",
+            "strata",
+            "--config",
+            &cfg_path.to_string_lossy(),
+            "--host",
+            "127.0.0.1",
+            "--port",
+            &cfg.port.to_string(),
+        ])
+        .current_dir(&terminal_dir)
+        .stdin(std::process::Stdio::null())
+        .stdout(log.try_clone()?)
+        .stderr(log)
+        .kill_on_drop(true);
+        #[cfg(windows)]
+        cmd.creation_flags(0x0800_0000);
+
+        let child = cmd
+            .spawn()
+            .map_err(|e| format!("启动 PolyStrata 推理引擎失败：{e}"))?;
+        if let Some(pid) = child.id() {
+            crate::jobobj::attach(pid);
+        }
+        *self.child.lock().await = Some(child);
+
+        let url = format!("http://127.0.0.1:{}/health", cfg.port);
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(2))
+            .build()?;
+        let start = Instant::now();
+        loop {
+            if !self.is_alive().await {
+                let tail = std::fs::read_to_string(&log_path).unwrap_or_default();
+                let tail: String = tail
+                    .lines()
+                    .rev()
+                    .take(8)
+                    .collect::<Vec<_>>()
+                    .into_iter()
+                    .rev()
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                return Err(LlmError::Other {
+                    message: format!("PolyStrata 推理引擎意外退出。\n最近日志：\n{tail}"),
+                });
+            }
+            if let Ok(r) = client.get(&url).send().await {
+                if r.status().is_success() {
+                    break;
+                }
+            }
+            if start.elapsed() > Duration::from_secs(120) {
+                return Err(LlmError::Other {
+                    message: "PolyStrata 推理引擎加载超时（>120 秒），请检查模型体积与可用内存。".into(),
+                });
+            }
+            tokio::time::sleep(Duration::from_millis(400)).await;
+        }
+        crate::log_msg(app, format!("[llm] PolyStrata 极速引擎已就绪（127.0.0.1:{}）", cfg.port));
+        Ok(())
     }
 
     async fn is_alive(&self) -> bool {

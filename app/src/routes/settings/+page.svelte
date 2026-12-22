@@ -831,6 +831,41 @@
     }
   }
 
+  async function handleDownloadPolystrata(m?: ModelCard) {
+    if (downloading || overview?.hardware?.gpu_vendor !== 'nvidia') return;
+    downloading = true;
+    dlError = '';
+    dlProgress = {
+      target: 'polystrata',
+      stage: 'downloading',
+      file: '准备下载 PolyStrata 引擎…',
+      downloaded_mb: 0,
+      total_mb: 0,
+      percent: 1,
+      message: '正在连接 GitHub 获取 PolyStrata 极速引擎…',
+    };
+    try {
+      overview = await ipc.engineDownloadPolystrata((p) => {
+        dlProgress = p;
+      });
+      if (m) {
+        m.params.engine_backend = 'polystrata';
+        await handleSaveModelParams(m);
+      }
+      s = await ipc.getSettings();
+      flashMsg('✓ PolyStrata 极速引擎已安装完成');
+    } catch (e) {
+      const errStr = String(e);
+      if (!errStr.includes('已取消')) {
+        dlError = `PolyStrata 安装失败：${errStr}`;
+      }
+      flashMsg(`PolyStrata 安装失败：${errStr}`, 4500);
+    } finally {
+      downloading = false;
+      dlProgress = null;
+    }
+  }
+
   async function handleDownloadModel(modelId: string, mirrorOverride?: string) {
     if (downloading || !s) return;
     const chosenMirror = mirrorOverride || dlRouteChoice || 'modelscope';
@@ -954,6 +989,7 @@
       spec_draft_n_max: Math.max(0, Number(merged.spec_draft_n_max) || 0),
       spec_draft_p_min: (merged.spec_draft_p_min || '').trim(),
       extra_args: (merged.extra_args || '').trim(),
+      engine_backend: (merged.engine_backend === 'polystrata' ? 'polystrata' : 'llama') as ModelParams['engine_backend'],
     };
   }
 
@@ -2095,6 +2131,51 @@
                           </div>
 
                           <div class="mc-adv-subpanel">
+                            {#if overview?.hardware?.gpu_vendor === 'nvidia'}
+                              <div class="mc-subpanel-head" style="margin-bottom: 10px; padding-bottom: 10px; border-bottom: 1px dashed rgba(255,255,255,0.08);">
+                                <span class="mc-subpanel-title">
+                                  ⚡ 推理引擎（N 卡专属极速支持）
+                                  <span
+                                    class="help-tip"
+                                    data-tip="仅 NVIDIA 显卡支持：Qwen4 / Qwen3.6 / Gemma4 等 MoE 模型可先下载 PolyStrata 引擎，实测提速约 1.8x–2x（其余模型请保持 llama.cpp）。"
+                                    >?</span
+                                  >
+                                </span>
+                                <div style="display:flex; align-items:center; gap:8px;">
+                                  <select
+                                    style="min-width: 190px;"
+                                    value={m.params.engine_backend || 'llama'}
+                                    onchange={(e) => {
+                                      const val = (e.currentTarget as HTMLSelectElement).value as 'llama' | 'polystrata';
+                                      if (val === 'polystrata' && !overview?.polystrata_installed) {
+                                        (e.currentTarget as HTMLSelectElement).value = 'llama';
+                                        flashMsg('请先点击右侧「下载 PolyStrata 引擎」完成安装后再启用', 3500);
+                                        return;
+                                      }
+                                      m.params.engine_backend = val;
+                                      handleSaveModelParams(m);
+                                    }}
+                                  >
+                                    <option value="llama">llama.cpp (通用默认)</option>
+                                    <option value="polystrata" disabled={!overview?.polystrata_installed}>
+                                      PolyStrata (Qwen4/MoE 极速){overview?.polystrata_installed ? '' : ' [未安装]'}
+                                    </option>
+                                  </select>
+                                  {#if !overview?.polystrata_installed}
+                                    <button
+                                      type="button"
+                                      class="ghost sm preset-btn"
+                                      disabled={downloading}
+                                      onclick={() => handleDownloadPolystrata(m)}
+                                      title="仅 N 卡可用：自动下载 PolyStrata Windows 引擎与轻量运行环境，安装后即可自动托管启停"
+                                    >
+                                      {downloading && dlProgress?.target === 'polystrata' ? '安装中…' : '⬇ 下载 PolyStrata'}
+                                    </button>
+                                  {/if}
+                                </div>
+                              </div>
+                            {/if}
+
                             <div class="mc-subpanel-head">
                               <span class="mc-subpanel-title">🚀 MoE 专家分流 · MTP 投机解码 · 显存调度</span>
                               <button

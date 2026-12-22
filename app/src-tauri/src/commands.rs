@@ -373,6 +373,14 @@ pub async fn engine_download_runtime(
 }
 
 #[tauri::command]
+pub async fn engine_download_polystrata(
+    app: AppHandle,
+    on_progress: Channel<crate::engine::DownloadProgress>,
+) -> R<crate::engine::EngineOverview> {
+    crate::engine::download_polystrata(&app, on_progress).await.map_err(e)
+}
+
+#[tauri::command]
 pub fn engine_cancel_download() {
     crate::engine::cancel_download();
 }

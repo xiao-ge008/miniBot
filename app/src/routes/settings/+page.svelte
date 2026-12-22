@@ -1489,9 +1489,9 @@
 
                 <div class="rt-row">
                   <div class="rt-label-group">
-                    <span class="rt-name">本地推理服务端口</span>
+                    <span class="rt-name">内部引擎服务端口</span>
                     <span class="rt-status-sub">
-                      llama-server 本地监听端口（默认 18080）
+                      llama.cpp / PolyStrata 内部监听端口（默认 18080；外部软件请连「对外 API」的 {s.api.port || 18181} 端口）
                     </span>
                     <span
                       class="help-tip"
@@ -3363,10 +3363,20 @@
                 </label>
               </div>
 
-              <label class="field">
-                <span>API Key（留空则免密访问）</span>
-                <input bind:value={s.api.api_key} onchange={save} placeholder="sk-..." />
-              </label>
+              <div class="grid-2">
+                <label class="field">
+                  <span>对外模型 ID（留空则使用当前 GGUF 名称）</span>
+                  <input
+                    bind:value={s.api.model_id}
+                    onchange={save}
+                    placeholder={(s.llm.model_path || '').split(/[\\/]/).pop() || 'minibot-2b'}
+                  />
+                </label>
+                <label class="field">
+                  <span>API Key（留空则免密访问）</span>
+                  <input bind:value={s.api.api_key} onchange={save} placeholder="sk-..." />
+                </label>
+              </div>
 
               <div class="divider"></div>
 
@@ -3380,7 +3390,7 @@
 
               <div class="preview-box mono selectable">
                 Base URL：{info?.api_url}<br />
-                模型名称：minibot-2b
+                模型名称：{s.api.model_id?.trim() || (s.llm.api_enabled ? s.llm.api_model : '') || (s.llm.model_path || '').split(/[\\/]/).pop() || 'minibot-2b'}
               </div>
             </div>
           </section>

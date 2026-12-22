@@ -481,11 +481,21 @@ pub struct ApiSettings {
     pub busy_policy: String,
     /// 调用方未指定时是否启用思考链
     pub thinking: bool,
+    /// 对外 OpenAI 网关暴露的模型 ID（留空时自动使用当前本地 GGUF 模型文件名）
+    pub model_id: String,
 }
 
 impl Default for ApiSettings {
     fn default() -> Self {
-        Self { enabled: true, port: 18181, lan: false, api_key: String::new(), busy_policy: "reject".into(), thinking: true }
+        Self {
+            enabled: true,
+            port: 18181,
+            lan: false,
+            api_key: String::new(),
+            busy_policy: "reject".into(),
+            thinking: true,
+            model_id: String::new(),
+        }
     }
 }
 

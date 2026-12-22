@@ -17,7 +17,25 @@ struct Gw {
     app: AppHandle,
 }
 
-pub const MODEL_ID: &str = "minibot-2b";
+pub const DEFAULT_MODEL_ID: &str = "minibot-2b";
+
+fn effective_model_id(s: &crate::settings::Settings) -> String {
+    let custom = s.api.model_id.trim();
+    if !custom.is_empty() {
+        return custom.to_string();
+    }
+    if s.llm.api_enabled && !s.llm.api_model.trim().is_empty() {
+        return s.llm.api_model.trim().to_string();
+    }
+    if let Some(name) = std::path::Path::new(&s.llm.model_path)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .filter(|n| !n.trim().is_empty())
+    {
+        return name.to_string();
+    }
+    DEFAULT_MODEL_ID.to_string()
+}
 
 fn err(status: StatusCode, kind: &str, msg: &str, extra: Value) -> Response {
     let mut e = json!({ "error": { "message": msg, "type": kind } });
@@ -99,17 +117,22 @@ async fn fallback(method: Method) -> Response {
 
 async fn health(State(gw): State<Gw>) -> Json<Value> {
     let st = gw.app.state::<crate::AppState>();
-    let info = st.llm.status_info(&st.settings.get().llm);
-    Json(json!({ "status": "ok", "model": MODEL_ID, "llm": info }))
+    let settings = st.settings.get();
+    let info = st.llm.status_info(&settings.llm);
+    let model_id = effective_model_id(&settings);
+    Json(json!({ "status": "ok", "model": model_id, "llm": info }))
 }
 
 async fn models(State(gw): State<Gw>, headers: HeaderMap) -> Response {
     if let Err(r) = check_auth(&gw, &headers) {
         return r;
     }
+    let st = gw.app.state::<crate::AppState>();
+    let settings = st.settings.get();
+    let model_id = effective_model_id(&settings);
     Json(json!({
         "object": "list",
-        "data": [{ "id": MODEL_ID, "object": "model", "created": 0, "owned_by": "minibot", "capabilities": ["text", "vision"] }]
+        "data": [{ "id": model_id, "object": "model", "created": 0, "owned_by": "minibot", "capabilities": ["text", "vision"] }]
     }))
     .into_response()
 }
@@ -223,7 +246,8 @@ async fn proxy(gw: Gw, path: &str, mut body: Value) -> Response {
             return err(StatusCode::INTERNAL_SERVER_ERROR, "server_error", &format!("{e:?}"), Value::Null);
         }
     };
-    let url = format!("http://127.0.0.1:{}{}", settings.llm.port, path);
+    let active_port = st.settings.get().llm.port;
+    let url = format!("http://127.0.0.1:{}{}", active_port, path);
     let client = match reqwest::Client::builder().no_proxy().build() {
         Ok(c) => c,
         Err(e) => return err(StatusCode::INTERNAL_SERVER_ERROR, "server_error", &e.to_string(), Value::Null),

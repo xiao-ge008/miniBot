@@ -224,7 +224,7 @@ export interface Settings {
   };
   tip: { enabled: boolean; hide_ms: number; min_chars: number; max_chars: number; blacklist: string[] };
   tts: { voice: string; rate: string; volume: string; auto_lang: boolean };
-  api: { enabled: boolean; port: number; lan: boolean; api_key: string; busy_policy: string; thinking: boolean };
+  api: { enabled: boolean; port: number; lan: boolean; api_key: string; busy_policy: string; thinking: boolean; model_id?: string };
   knowledge: KnowledgeSettings;
   soul: SoulSettings;
 }

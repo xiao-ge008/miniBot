@@ -681,8 +681,36 @@ impl LlmManager {
             strata_args.push("--threads".into());
             strata_args.push(cfg.threads.to_string());
         }
-        for tok in cfg.extra_args.split_whitespace() {
+        // 过滤仅属于 llama.cpp 的参数，防止从 llama.cpp 切到 PolyStrata 时因未知参数退出
+        let llama_only_value_flags = [
+            "-m", "--model", "-ngl", "--n-gpu-layers", "-c", "--ctx-size", "-np", "--parallel",
+            "-ctk", "--cache-type-k", "-ctv", "--cache-type-v", "-fa", "--flash-attn",
+            "-b", "--batch-size", "-ub", "--ubatch-size", "-t", "--threads", "-tb", "--threads-batch",
+            "--prio", "-ncmoe", "--n-cpu-moe", "--moe-cache-mib", "--moe-cache-cpu-share",
+            "-fit", "--fit", "-fitt", "--fit-target", "-fitc", "--fit-ctx",
+            "--spec-type", "--spec-draft-model", "-md", "--model-draft", "--spec-draft-ngl",
+            "--spec-draft-n-max", "--spec-draft-n-min", "--spec-draft-p-min", "--draft-p-min",
+            "--spec-draft-p-split", "--mmproj", "-mm", "--reasoning-format",
+        ];
+        let llama_only_bool_flags = [
+            "--cpu-moe", "-cmoe", "--kv-offload", "-kvo", "--no-kv-offload", "-nkvo",
+            "--mmap", "--no-mmap", "--swa-full", "--jinja", "--no-jinja",
+            "--reasoning-preserve", "--no-reasoning-preserve", "--no-webui",
+        ];
+        let extra_tokens: Vec<&str> = cfg.extra_args.split_whitespace().collect();
+        let mut idx = 0;
+        while idx < extra_tokens.len() {
+            let tok = extra_tokens[idx];
+            if llama_only_value_flags.contains(&tok) {
+                idx += 2;
+                continue;
+            }
+            if llama_only_bool_flags.contains(&tok) {
+                idx += 1;
+                continue;
+            }
             strata_args.push(tok.to_string());
+            idx += 1;
         }
         if !strata_args.iter().any(|a| a == "--serve") {
             strata_args.push("--serve".into());

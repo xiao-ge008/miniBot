@@ -169,6 +169,7 @@ export interface Settings {
   history_days: number;
   history_keep_images: boolean;
   save_dir: string;
+  draw?: DrawSettings;
   ui: {
     theme: string;
     font_family: string;
@@ -380,6 +381,68 @@ export interface ChatAttachment {
   info?: string | null;
 }
 
+export interface FileSearchHit {
+  path: string;
+  name: string;
+  parent: string;
+  ext: string;
+  kind: 'image' | 'video' | 'audio' | 'text' | 'doc' | 'archive' | 'folder' | 'other' | string;
+  size: number;
+  modified: number;
+  is_dir: boolean;
+  previewable: boolean;
+}
+
+export interface FileSearchStatus {
+  supported: boolean;
+  ready: boolean;
+  building: boolean;
+  indexed_count: number;
+  scanned_count: number;
+  built_at: number;
+  index_path: string;
+  error?: string | null;
+}
+
+export interface FileSearchResponse {
+  query: string;
+  effective_query: string;
+  category: string;
+  total: number;
+  took_ms: number;
+  hits: FileSearchHit[];
+  context_text: string;
+  status: FileSearchStatus;
+}
+
+export interface FileTextPreview {
+  path: string;
+  name: string;
+  ext: string;
+  size: number;
+  truncated: boolean;
+  content: string;
+}
+
+export interface FileOpAction {
+  op: 'mkdir' | 'rename' | 'move' | 'copy' | 'delete' | 'write' | 'append' | string;
+  path?: string | null;
+  new_name?: string | null;
+  src?: string | null;
+  dst_dir?: string | null;
+  content?: string | null;
+  reason?: string | null;
+}
+
+export interface FileOpResult {
+  index: number;
+  op: string;
+  ok: boolean;
+  message: string;
+  target_path?: string | null;
+  undo?: FileOpAction | null;
+}
+
 export interface ChatMessageRecord {
   id?: number;
   session_id: string;
@@ -388,6 +451,7 @@ export interface ChatMessageRecord {
   attachments: ChatAttachment[];
   stats?: ChatStats | null;
   kb_hits?: KbSearchHit[] | null;
+  file_hits?: FileSearchHit[] | null;
   ts?: number;
 }
 
@@ -627,6 +691,79 @@ export interface KbEnqueueResult {
   max_size: number;
   message: string;
   status: KbQueueStatus;
+}
+
+export interface DrawSettings {
+  enabled: boolean;
+  mirror: string;
+  backend: string;
+  engine_path: string;
+  models_dir: string;
+  diffusion_model: string;
+  llm_model: string;
+  vae_model: string;
+  mmproj_model: string;
+  steps: number;
+  cfg_scale: number;
+  sampling_method: string;
+  sigmas: string;
+  width: number;
+  height: number;
+  diffusion_fa: boolean;
+  yield_llm_before_draw: boolean;
+  extra_args: string;
+}
+
+export interface DrawModelItem {
+  id: string;
+  label: string;
+  role: string;
+  filename: string;
+  path: string;
+  exists: boolean;
+  size_mb: number;
+  required: boolean;
+  repo: string;
+}
+
+export interface DrawOverview {
+  supported: boolean;
+  unsupported_reason: string;
+  hardware: HardwareInfo;
+  active_backend: string;
+  engine_ready: boolean;
+  engine_path: string;
+  engine_dir: string;
+  models_dir: string;
+  models: DrawModelItem[];
+  all_required_models_ready: boolean;
+  busy: boolean;
+  mirror: string;
+}
+
+export interface DrawRequest {
+  prompt: string;
+  negative_prompt?: string;
+  input_image?: string;
+  width?: number;
+  height?: number;
+  steps?: number;
+  cfg_scale?: number;
+  sampling_method?: string;
+  sigmas?: string;
+  strength?: number;
+  seed?: number;
+}
+
+export interface DrawResult {
+  path: string;
+  data_url: string;
+  width: number;
+  height: number;
+  steps: number;
+  mode: string;
+  elapsed_ms: number;
+  command_preview: string;
 }
 
 

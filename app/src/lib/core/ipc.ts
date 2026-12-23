@@ -15,7 +15,16 @@ import type {
   DocFileInfo,
   DocWriteResult,
   DownloadProgress,
+  DrawOverview,
+  DrawRequest,
+  DrawResult,
   EngineOverview,
+  FileOpAction,
+  FileOpResult,
+  FileSearchHit,
+  FileSearchResponse,
+  FileSearchStatus,
+  FileTextPreview,
   GpuSnapshot,
   HistoryEntry,
   ImageSearchResponse,
@@ -563,6 +572,52 @@ export const ipc = {
   captureFailed: (sessionId: string) => invoke<void>('capture_failed', { sessionId }),
   sendToChat: (image: string, autoSend = true) => invoke<void>('send_to_chat', { image, autoSend }),
   webSearch: (query: string, maxResults = 5) => invoke<SearchResponse>('web_search', { query, maxResults }),
+
+  // Windows 本地极速文件检索（内嵌 pts-core）
+  fsSearch: (query: string, category = 'auto', limit = 24) =>
+    invoke<FileSearchResponse>('fs_search', { query, category, limit }),
+  fsStatus: () => invoke<FileSearchStatus>('fs_status'),
+  fsRebuild: () => invoke<boolean>('fs_rebuild'),
+  fsReadText: (path: string, maxBytes = 256 * 1024) =>
+    invoke<FileTextPreview>('fs_read_text', { path, maxBytes }),
+  fsOpenPath: (path: string) => invoke<void>('fs_open_path', { path }),
+  fsRevealPath: (path: string) => invoke<void>('fs_reveal_path', { path }),
+  fsApplyOps: (actions: FileOpAction[]) => invoke<FileOpResult[]>('fs_apply_ops', { actions }),
+  // 本地绘图（stable-diffusion.cpp + Qwen-Image-2.1-Turbo Q4）
+  drawOverview: () => invoke<DrawOverview>('draw_overview'),
+  drawDownloadEngine: (backendHint: string, onProgress: (p: DownloadProgress) => void) => {
+    const ch = new Channel<DownloadProgress>();
+    ch.onmessage = onProgress;
+    return invoke<DrawOverview>('draw_download_engine', { backendHint, onProgress: ch });
+  },
+  drawDownloadModels: (
+    part: string,
+    mirror: string | undefined,
+    onProgress: (p: DownloadProgress) => void,
+  ) => {
+    const ch = new Channel<DownloadProgress>();
+    ch.onmessage = onProgress;
+    return invoke<DrawOverview>('draw_download_models', { part, mirror, onProgress: ch });
+  },
+  drawCancelDownload: () => invoke<void>('draw_cancel_download'),
+  drawGenerate: (req: DrawRequest) => invoke<DrawResult>('draw_generate', { req }),
+  drawOpenDir: (kind?: 'engine' | 'models') => invoke<void>('draw_open_dir', { kind }),
+  drawPickModelsDir: () => invoke<string | null>('draw_pick_models_dir'),
+  drawMigrateModelsDir: (
+    newDir: string,
+    removeSource: boolean,
+    onProgress: (p: DownloadProgress) => void,
+  ) => {
+    const ch = new Channel<DownloadProgress>();
+    ch.onmessage = onProgress;
+    return invoke<{
+      overview: DrawOverview;
+      moved_count: number;
+      skipped_count: number;
+      total_mb: number;
+      removed_source: boolean;
+    }>('draw_migrate_models_dir', { newDir, removeSource, onProgress: ch });
+  },
   copyText: (text: string) => invoke<void>('copy_text', { text }),
   copyImage: (data: string) => invoke<void>('copy_image', { data }),
   saveImage: async (data: string) => {
@@ -602,6 +657,7 @@ export const ipc = {
     attachments: ChatAttachment[] = [],
     stats?: ChatStats | null,
     kbHits?: KbSearchHit[] | null,
+    fileHits?: FileSearchHit[] | null,
   ) =>
     invoke<number>('chat_message_add', {
       sessionId,
@@ -610,6 +666,7 @@ export const ipc = {
       attachments,
       stats: stats ?? null,
       kbHits: kbHits ?? null,
+      fileHits: fileHits ?? null,
     }),
   chatMessageDeleteFrom: (sessionId: string, fromId: number) =>
     invoke<void>('chat_message_delete_from', { sessionId, fromId }),
@@ -728,6 +785,12 @@ export function onRecorderState(cb: (s: RecorderStateInfo) => void) {
 
 export function onKbQueueUpdate(cb: (s: KbQueueStatus) => void) {
   return listen<KbQueueStatus>('minibot://kb-queue', (e) => cb(e.payload));
+}
+
+/** 将本地文件路径转换为支持 Range 分片流式播放的自定义协议 URL */
+export function fileMediaUrl(path: string): string {
+  const encoded = encodeURIComponent(path);
+  return `http://mbfile.localhost/file?path=${encoded}`;
 }
 
 /** 默认关闭自动联网搜索 */

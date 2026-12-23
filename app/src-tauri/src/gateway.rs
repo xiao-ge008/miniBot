@@ -92,6 +92,7 @@ pub fn spawn(app: AppHandle) {
             .route("/v1/kb/web", post(kb_save_web))
             .route("/v1/kb/image", post(kb_save_image))
             .route("/v1/kb/clip", post(kb_save_clip))
+            .route("/v1/images/generations", post(image_generations))
             .fallback(fallback)
             .layer(axum::middleware::map_response(cors))
             .with_state(gw);
@@ -413,5 +414,62 @@ async fn kb_save_clip(State(gw): State<Gw>, headers: HeaderMap, Json(body): Json
     match crate::kb::save_clip(&gw.app, text, Some("browser_extension"), url, summary).await {
         Ok(path) => Json(json!({ "ok": true, "path": path.to_string_lossy() })).into_response(),
         Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, "kb_error", &e, Value::Null),
+    }
+}
+
+/// POST /v1/images/generations — OpenAI 兼容文生图 / 改图接口（自动与本地 LLM 显存调度互斥）
+async fn image_generations(
+    State(gw): State<Gw>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Response {
+    if let Err(r) = check_auth(&gw, &headers) {
+        return r;
+    }
+    let prompt = body.get("prompt").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+    if prompt.is_empty() {
+        return err(StatusCode::BAD_REQUEST, "invalid_request", "prompt 不能为空", Value::Null);
+    }
+    let (mut width, mut height) = (None, None);
+    if let Some(size) = body.get("size").and_then(|v| v.as_str()) {
+        if let Some((w, h)) = size.split_once('x').or_else(|| size.split_once('X')) {
+            width = w.trim().parse::<u32>().ok();
+            height = h.trim().parse::<u32>().ok();
+        }
+    }
+    let req = crate::draw::DrawRequest {
+        prompt,
+        negative_prompt: body.get("negative_prompt").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+        input_image: body.get("image").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+        width,
+        height,
+        steps: body.get("steps").and_then(|v| v.as_u64()).map(|n| n as u32),
+        cfg_scale: body.get("cfg_scale").and_then(|v| v.as_f64()).map(|n| n as f32),
+        sampling_method: body.get("sampling_method").and_then(|v| v.as_str()).map(String::from),
+        sigmas: body.get("sigmas").and_then(|v| v.as_str()).map(String::from),
+        strength: body.get("strength").and_then(|v| v.as_f64()).map(|n| n as f32),
+        seed: body.get("seed").and_then(|v| v.as_i64()),
+    };
+    match crate::draw::generate_image(&gw.app, req).await {
+        Ok(res) => {
+            let b64 = res
+                .data_url
+                .split_once(',')
+                .map(|(_, s)| s)
+                .unwrap_or(&res.data_url);
+            Json(json!({
+                "created": chrono::Utc::now().timestamp(),
+                "data": [{ "b64_json": b64, "path": res.path }],
+                "meta": {
+                    "width": res.width,
+                    "height": res.height,
+                    "steps": res.steps,
+                    "mode": res.mode,
+                    "elapsed_ms": res.elapsed_ms
+                }
+            }))
+            .into_response()
+        }
+        Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, "draw_error", &e.to_string(), Value::Null),
     }
 }

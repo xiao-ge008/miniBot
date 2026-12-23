@@ -236,7 +236,14 @@
       } catch {
         if (agent.system.trim()) blocks.push(agent.system.trim());
       }
-      const skillPrompt = getBuiltinChatSkillsPrompt();
+      let drawSupported = false;
+      try {
+        const dov = await ipc.drawOverview();
+        drawSupported = Boolean(dov?.supported && dov.engine_ready && dov.all_required_models_ready);
+      } catch {
+        drawSupported = false;
+      }
+      const skillPrompt = getBuiltinChatSkillsPrompt({ drawSupported });
       if (skillPrompt) blocks.push(skillPrompt);
       if (blocks.length > 0) {
         effectiveAgent = { ...agent, system: blocks.join('\n\n---\n\n') };

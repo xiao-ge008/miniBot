@@ -4,7 +4,9 @@ mod capture;
 mod capture_session;
 mod clip;
 mod commands;
+mod draw;
 mod engine;
+mod filesearch;
 mod gateway;
 mod gpu;
 mod history;
@@ -51,6 +53,7 @@ pub struct AppState {
     pub settings: settings::SettingsStore,
     pub llm: Arc<llm::LlmManager>,
     pub kb_queue: Arc<kb_queue::KbQueueManager>,
+    pub filesearch: Arc<filesearch::FileSearchManager>,
     pub clip: clip::ClipWatcher,
     pub pending: Mutex<HashMap<String, payload::Payload>>,
     pub capture_png: Mutex<Option<Vec<u8>>>,
@@ -134,6 +137,10 @@ pub fn run() {
                 .body(data)
                 .unwrap()
         })
+        // 本地媒体文件流式协议（支持 Range 分片播放视频/音频与原图直出，避免 Base64 IPC）
+        .register_uri_scheme_protocol("mbfile", |_ctx, req| {
+            filesearch::serve_mbfile_request(&req)
+        })
         .setup(|app| {
             let handle = app.handle().clone();
             let cfg_dir = app.path().app_config_dir()?;
@@ -141,10 +148,13 @@ pub fn run() {
             let _ = settings::ensure_soul_file(&cfg_dir);
             let store = settings::SettingsStore::load(cfg_dir);
             let history = history::History::open(data_dir).ok();
+            let filesearch = Arc::new(filesearch::FileSearchManager::default());
+            filesearch.ensure_started();
             app.manage(AppState {
                 settings: store,
                 llm: Arc::new(llm::LlmManager::default()),
                 kb_queue: Arc::new(kb_queue::KbQueueManager::default()),
+                filesearch,
                 clip: clip::ClipWatcher::default(),
                 pending: Mutex::new(HashMap::new()),
                 capture_png: Mutex::new(None),
@@ -352,6 +362,21 @@ pub fn run() {
             commands::soul_get,
             commands::soul_save,
             commands::soul_reset,
+            commands::fs_search,
+            commands::fs_status,
+            commands::fs_rebuild,
+            commands::fs_read_text,
+            commands::fs_open_path,
+            commands::fs_reveal_path,
+            commands::fs_apply_ops,
+            commands::draw_overview,
+            commands::draw_download_engine,
+            commands::draw_download_models,
+            commands::draw_cancel_download,
+            commands::draw_generate,
+            commands::draw_open_dir,
+            commands::draw_pick_models_dir,
+            commands::draw_migrate_models_dir,
         ])
         .build(tauri::generate_context!())
         .expect("miniBot 启动失败");

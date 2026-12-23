@@ -1390,7 +1390,7 @@ pub async fn change_models_dir(app: &AppHandle, new_dir_str: String) -> anyhow::
 
 // ---------- 流式文件下载工具（支持超时检测、慢速自动切换备用源） ----------
 
-async fn download_url_to_path_inner(
+pub(crate) async fn download_url_to_path_inner(
     url: &str,
     dest: &Path,
     target_id: &str,
@@ -1502,7 +1502,7 @@ async fn download_url_to_path_inner(
 }
 
 /// 下载 GitHub 资源：优先尝试直连（带慢速自动切换），若慢或失败自动切换至 https://gh-proxy.org/ (CF加速) 与 https://gh-proxy.com/
-async fn download_github_with_proxy(
+pub(crate) async fn download_github_with_proxy(
     raw_github_url: &str,
     dest: &Path,
     target_id: &str,

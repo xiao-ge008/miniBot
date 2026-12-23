@@ -633,6 +633,7 @@ pub fn chat_message_add(
     attachments: Vec<crate::history::ChatAttachment>,
     stats: Option<crate::llm::ChatStats>,
     kb_hits: Option<Vec<crate::kb::KbSearchHit>>,
+    file_hits: Option<Vec<crate::filesearch::FileSearchHit>>,
 ) -> R<i64> {
     st.history
         .as_ref()
@@ -644,6 +645,7 @@ pub fn chat_message_add(
             &attachments,
             stats.as_ref(),
             kb_hits.as_deref(),
+            file_hits.as_deref(),
         )
         .map_err(e)
 }
@@ -1208,6 +1210,138 @@ pub fn soul_reset(app: AppHandle, st: State<'_, AppState>) -> R<crate::settings:
     };
     let _ = app.emit("minibot://soul", &info);
     Ok(info)
+}
+
+// ---------- Windows 本地极速文件检索（内嵌 pts-core） ----------
+
+#[tauri::command]
+pub fn fs_search(
+    st: State<'_, AppState>,
+    query: String,
+    category: Option<String>,
+    limit: Option<usize>,
+) -> crate::filesearch::FileSearchResponse {
+    let cat = category.unwrap_or_else(|| "auto".to_string());
+    let lim = limit.unwrap_or(24);
+    st.filesearch.search_files(&query, &cat, lim)
+}
+
+#[tauri::command]
+pub fn fs_status(st: State<'_, AppState>) -> crate::filesearch::FileSearchStatus {
+    st.filesearch.status()
+}
+
+#[tauri::command]
+pub fn fs_rebuild(st: State<'_, AppState>) -> bool {
+    st.filesearch.trigger_rebuild()
+}
+
+#[tauri::command]
+pub fn fs_read_text(path: String, max_bytes: Option<usize>) -> R<crate::filesearch::FileTextPreview> {
+    crate::filesearch::read_text_preview(&path, max_bytes.unwrap_or(256 * 1024))
+}
+
+#[tauri::command]
+pub fn fs_open_path(app: AppHandle, path: String) -> R<()> {
+    use tauri_plugin_opener::OpenerExt;
+    app.opener().open_path(&path, None::<&str>).map_err(e)
+}
+
+#[tauri::command]
+pub fn fs_reveal_path(path: String) -> R<()> {
+    crate::filesearch::reveal_in_folder(&path)
+}
+
+#[tauri::command]
+pub fn fs_apply_ops(
+    actions: Vec<crate::filesearch::FileOpAction>,
+) -> Vec<crate::filesearch::FileOpResult> {
+    crate::filesearch::apply_file_ops(&actions)
+}
+
+// ---------- 本地绘图（stable-diffusion.cpp + Qwen-Image-2.1-Turbo Q4） ----------
+
+#[tauri::command]
+pub fn draw_overview(app: AppHandle) -> crate::draw::DrawOverview {
+    crate::draw::overview(&app)
+}
+
+#[tauri::command]
+pub async fn draw_download_engine(
+    app: AppHandle,
+    backend_hint: Option<String>,
+    on_progress: tauri::ipc::Channel<crate::engine::DownloadProgress>,
+) -> R<crate::draw::DrawOverview> {
+    crate::draw::download_engine(&app, backend_hint.unwrap_or_else(|| "auto".into()), on_progress)
+        .await
+        .map_err(e)
+}
+
+#[tauri::command]
+pub async fn draw_download_models(
+    app: AppHandle,
+    part: Option<String>,
+    mirror: Option<String>,
+    on_progress: tauri::ipc::Channel<crate::engine::DownloadProgress>,
+) -> R<crate::draw::DrawOverview> {
+    crate::draw::download_models(&app, part.unwrap_or_else(|| "all".into()), mirror, on_progress)
+        .await
+        .map_err(e)
+}
+
+#[tauri::command]
+pub fn draw_cancel_download() {
+    crate::draw::cancel_download();
+}
+
+#[tauri::command]
+pub async fn draw_generate(
+    app: AppHandle,
+    req: crate::draw::DrawRequest,
+) -> R<crate::draw::DrawResult> {
+    crate::draw::generate_image(&app, req).await.map_err(e)
+}
+
+#[tauri::command]
+pub fn draw_open_dir(app: AppHandle, kind: Option<String>) -> R<()> {
+    use tauri_plugin_opener::OpenerExt;
+    let st = app.state::<AppState>();
+    let ds = st.settings.get().draw;
+    let dir = if kind.as_deref() == Some("models") {
+        crate::draw::resolve_models_dir(&app, &ds)
+    } else {
+        crate::draw::default_sd_dir(&app)
+    };
+    let _ = std::fs::create_dir_all(&dir);
+    app.opener()
+        .open_path(dir.to_string_lossy().as_ref(), None::<&str>)
+        .map_err(e)
+}
+
+#[tauri::command]
+pub async fn draw_pick_models_dir(app: AppHandle) -> R<Option<String>> {
+    let st = app.state::<AppState>();
+    let cur = crate::draw::resolve_models_dir(&app, &st.settings.get().draw)
+        .to_string_lossy()
+        .into_owned();
+    let picked = tokio::task::spawn_blocking(move || {
+        crate::engine::pick_folder_dialog_with_title(&cur, "选择新的绘图模型存放目录")
+    })
+    .await
+    .map_err(e)?;
+    Ok(picked)
+}
+
+#[tauri::command]
+pub async fn draw_migrate_models_dir(
+    app: AppHandle,
+    new_dir: String,
+    remove_source: Option<bool>,
+    on_progress: tauri::ipc::Channel<crate::engine::DownloadProgress>,
+) -> R<crate::draw::DrawMigrateResult> {
+    crate::draw::migrate_models_dir(&app, new_dir, remove_source.unwrap_or(true), on_progress)
+        .await
+        .map_err(e)
 }
 
 

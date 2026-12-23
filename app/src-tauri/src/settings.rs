@@ -641,6 +641,81 @@ pub fn reset_soul_file(config_dir: &std::path::Path) -> anyhow::Result<(PathBuf,
     Ok((path, DEFAULT_SOUL_MD.to_string()))
 }
 
+pub const DEFAULT_DRAW_SIGMAS: &str =
+    "1.0,0.978453,0.95418,0.926626,0.89508,0.845148,0.704534,0.414568,0.0";
+
+pub const DEFAULT_DRAW_DIFFUSION_MODEL: &str = "Qwen-Image-2.1-Turbo-AD-Q4_K.gguf";
+pub const DEFAULT_DRAW_LLM_MODEL: &str = "Qwen-Image-2.1-Turbo-Uncensored-AD-Q4_K.gguf";
+pub const DEFAULT_DRAW_VAE_MODEL: &str = "qwen_image_2.1_vae_bf16.safetensors";
+pub const DEFAULT_DRAW_MMPROJ_MODEL: &str = "mmproj-Qwen-Image-2.1-Turbo-Uncensored-F16.gguf";
+
+/// 本地绘图（stable-diffusion.cpp + Qwen-Image-2.1-Turbo Q4）配置
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DrawSettings {
+    /// 是否启用本地绘图
+    pub enabled: bool,
+    /// 模型下载源：hf-mirror（默认国内镜像） | huggingface（官方源）
+    pub mirror: String,
+    /// 推理后端：auto | cuda | vulkan | metal
+    pub backend: String,
+    /// sd-cli 可执行文件路径（为空时使用默认目录 sd/sd-cli[.exe]）
+    pub engine_path: String,
+    /// 绘图模型目录（为空时使用默认目录 sd/models）
+    pub models_dir: String,
+    /// 扩散主干模型文件名（DiT）
+    pub diffusion_model: String,
+    /// 文本编码器模型文件名（Qwen3-VL-8B-Uncensored GGUF）
+    pub llm_model: String,
+    /// VAE 文件名
+    pub vae_model: String,
+    /// 视觉投影模型文件名（改图/编辑用）
+    pub mmproj_model: String,
+    /// 采样步数（Turbo 推荐 8）
+    pub steps: u32,
+    /// CFG 引导系数（Turbo 推荐 1.0）
+    pub cfg_scale: f32,
+    /// 采样方法（Turbo 推荐 euler）
+    pub sampling_method: String,
+    /// Sigmas 调度表（留空则不传 --sigmas）
+    pub sigmas: String,
+    /// 默认出图宽度
+    pub width: u32,
+    /// 默认出图高度
+    pub height: u32,
+    /// 是否启用 --diffusion-fa（Flash Attention）
+    pub diffusion_fa: bool,
+    /// 绘图前自动释放本地 LLM（llama-server）显存，确保 8GB+ 显卡可调度运行
+    pub yield_llm_before_draw: bool,
+    /// 额外命令行参数（如 --vae-tiling 或 --offload-to-cpu）
+    pub extra_args: String,
+}
+
+impl Default for DrawSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            mirror: "hf-mirror".into(),
+            backend: "auto".into(),
+            engine_path: String::new(),
+            models_dir: String::new(),
+            diffusion_model: DEFAULT_DRAW_DIFFUSION_MODEL.into(),
+            llm_model: DEFAULT_DRAW_LLM_MODEL.into(),
+            vae_model: DEFAULT_DRAW_VAE_MODEL.into(),
+            mmproj_model: DEFAULT_DRAW_MMPROJ_MODEL.into(),
+            steps: 8,
+            cfg_scale: 1.0,
+            sampling_method: "euler".into(),
+            sigmas: DEFAULT_DRAW_SIGMAS.into(),
+            width: 1024,
+            height: 1024,
+            diffusion_fa: true,
+            yield_llm_before_draw: true,
+            extra_args: String::new(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -657,6 +732,7 @@ pub struct Settings {
     pub api: ApiSettings,
     pub knowledge: KnowledgeSettings,
     pub soul: SoulSettings,
+    pub draw: DrawSettings,
 }
 
 impl Default for Settings {
@@ -677,6 +753,7 @@ impl Default for Settings {
             api: ApiSettings::default(),
             knowledge: KnowledgeSettings::default(),
             soul: SoulSettings::default(),
+            draw: DrawSettings::default(),
         }
     }
 }
@@ -718,6 +795,40 @@ impl SettingsStore {
         }
         if inner.llm.api_provider.trim().is_empty() {
             inner.llm.api_provider = "siliconflow".into();
+        }
+        let def_draw = DrawSettings::default();
+        if inner.draw.mirror.trim().is_empty() {
+            inner.draw.mirror = def_draw.mirror;
+        }
+        if inner.draw.backend.trim().is_empty() {
+            inner.draw.backend = def_draw.backend;
+        }
+        if inner.draw.diffusion_model.trim().is_empty() {
+            inner.draw.diffusion_model = def_draw.diffusion_model;
+        }
+        if inner.draw.llm_model.trim().is_empty() {
+            inner.draw.llm_model = def_draw.llm_model;
+        }
+        if inner.draw.vae_model.trim().is_empty() {
+            inner.draw.vae_model = def_draw.vae_model;
+        }
+        if inner.draw.mmproj_model.trim().is_empty() {
+            inner.draw.mmproj_model = def_draw.mmproj_model;
+        }
+        if inner.draw.steps == 0 {
+            inner.draw.steps = def_draw.steps;
+        }
+        if !inner.draw.cfg_scale.is_finite() || inner.draw.cfg_scale <= 0.0 {
+            inner.draw.cfg_scale = def_draw.cfg_scale;
+        }
+        if inner.draw.sampling_method.trim().is_empty() {
+            inner.draw.sampling_method = def_draw.sampling_method;
+        }
+        if inner.draw.width < 256 {
+            inner.draw.width = def_draw.width;
+        }
+        if inner.draw.height < 256 {
+            inner.draw.height = def_draw.height;
         }
         if inner.llm.api_base_url.trim().is_empty() {
             inner.llm.api_base_url = "https://api.siliconflow.cn/v1".into();

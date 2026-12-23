@@ -9,6 +9,7 @@
   import SpeakButton from '$lib/components/SpeakButton.svelte';
   import KbPromptsPanel from '$lib/components/KbPromptsPanel.svelte';
   import SoulPanel from '$lib/components/SoulPanel.svelte';
+  import DrawSettingsPanel from '$lib/components/DrawSettingsPanel.svelte';
   import type {
     AppInfo,
     CloudTestResult,
@@ -34,7 +35,7 @@
     else ipc.closePage();
   }
 
-  const TABS = ['模型', '智能体 Soul', '个人知识库', '外观与常规', '全局热键', '划词与复制', 'OpenAI 网关', '历史清理', '版本更新'] as const;
+  const TABS = ['模型', '绘图', '智能体 Soul', '个人知识库', '外观与常规', '全局热键', '划词与复制', 'OpenAI 网关', '历史清理', '版本更新'] as const;
 
   interface ApiPresetModel {
     id: string;
@@ -2819,6 +2820,13 @@
               </div>
             </section>
           {/if}
+
+        {:else if tab === '绘图'}
+          <DrawSettingsPanel
+            bind:draw={s.draw}
+            onSave={() => save()}
+            onNotify={flashMsg}
+          />
 
         {:else if tab === '智能体 Soul'}
           <SoulPanel

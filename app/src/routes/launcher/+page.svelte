@@ -28,16 +28,26 @@
     handleRichContentClick,
     renderMarkdown,
   } from '$lib/core/markdown';
-  import { getBuiltinChatSkillsPrompt } from '$lib/core/skills';
+  import {
+    detectFileSearchIntent,
+    extractDrawOps,
+    extractFileOps,
+    getBuiltinChatSkillsPrompt,
+  } from '$lib/core/skills';
   import { stopSpeak, tts } from '$lib/core/tts.svelte';
   import GpuBusy from '$lib/components/GpuBusy.svelte';
   import SpeakButton from '$lib/components/SpeakButton.svelte';
+  import FileSearchResults from '$lib/components/FileSearchResults.svelte';
+  import FileOpsCard from '$lib/components/FileOpsCard.svelte';
+  import DrawOpCard from '$lib/components/DrawOpCard.svelte';
+  import ImageLightbox, { type GalleryImage } from '$lib/components/ImageLightbox.svelte';
   import type {
     ChatAttachment,
     ChatMessage,
     ChatMessageRecord,
     ChatSession,
     ChatStats,
+    FileSearchHit,
     GpuSnapshot,
     KbQueueStatus,
     KbSearchHit,
@@ -68,6 +78,28 @@
   let enableKnowledgeSearch = $state(false);
   let searchingKnowledge = $state(false);
   let lastKnowledgeHits = $state<KbSearchHit[]>([]);
+  let searchingFiles = $state(false);
+  let lastFileHits = $state<FileSearchHit[]>([]);
+  let fileSearchSupported = $state(false);
+  let drawReady = $state(false);
+  let lastDrawImagePath = $state('');
+  let freshAssistantIds = $state<Record<number, boolean>>({});
+
+  function findFallbackDrawImage(msgIdx: number): string {
+    for (let j = msgIdx; j >= 0; j--) {
+      const m = messages[j];
+      if (!m) continue;
+      if (m.role === 'user' && Array.isArray(m.attachments)) {
+        for (let k = m.attachments.length - 1; k >= 0; k--) {
+          const att = m.attachments[k];
+          if (att?.kind === 'image' && att.data_url) {
+            return att.data_url;
+          }
+        }
+      }
+    }
+    return lastDrawImagePath;
+  }
 
   function setReasoningEffort(level: ReasoningEffort) {
     reasoningEffort = level;
@@ -535,8 +567,11 @@
       systemBlocks.push(soulPrompt.trim());
     }
 
-    // 注入内置聊天框技能（让智能体了解聊天框原生支持 SVG / HTML / 图片 / 音频 / 视频渲染）
-    const builtinSkillsPrompt = getBuiltinChatSkillsPrompt();
+    // 注入内置聊天框技能（让智能体了解聊天框原生支持 SVG / HTML / 图片 / 音频 / 视频渲染，以及已就绪的本地绘图/改图引擎）
+    const builtinSkillsPrompt = getBuiltinChatSkillsPrompt({
+      fileSearchSupported,
+      drawSupported: drawReady,
+    });
     if (builtinSkillsPrompt) {
       systemBlocks.push(builtinSkillsPrompt);
     }
@@ -698,12 +733,14 @@
     gpu = null;
     streamingThinkOpen = false;
     lastSearchHits = [];
+    lastFileHits = [];
     stage = 'loading';
     reqId = uid('chat');
 
     // 仅当用户手动开启「🌐 联网」开关时才执行联网检索（默认关闭，不自动触发）
     let webSearchCtx = '';
     let kbSearchCtx = '';
+    let fileSearchCtx = '';
     const lastUser = [...messages].reverse().find((m) => m.role === 'user');
     const userQuery = lastUser?.content?.trim() ?? '';
     const isDefaultMediaPrompt =
@@ -719,6 +756,24 @@
         console.error('知识库检索异常:', e);
       } finally {
         searchingKnowledge = false;
+      }
+    }
+
+    if (
+      fileSearchSupported &&
+      userQuery &&
+      !isDefaultMediaPrompt &&
+      detectFileSearchIntent(userQuery)
+    ) {
+      searchingFiles = true;
+      try {
+        const fres = await ipc.fsSearch(userQuery, 'auto', 24);
+        lastFileHits = fres.hits ?? [];
+        fileSearchCtx = fres.context_text ?? '';
+      } catch (e) {
+        console.error('本地文件检索异常:', e);
+      } finally {
+        searchingFiles = false;
       }
     }
 
@@ -750,7 +805,7 @@
 
     const openAiMsgs = buildOpenAiMessages(
       messages,
-      `${kbSearchCtx}${webSearchCtx}`,
+      `${kbSearchCtx}${fileSearchCtx}${webSearchCtx}`,
       enableKnowledgeSearch,
       soulPrompt,
     );
@@ -796,6 +851,7 @@
       streamingStats = null;
       if (finalOut) {
         const hitsToSave = lastKnowledgeHits.length > 0 ? [...lastKnowledgeHits] : null;
+        const fileHitsToSave = lastFileHits.length > 0 ? [...lastFileHits] : null;
         const aid = await ipc.chatMessageAdd(
           currentSessionId,
           'assistant',
@@ -803,7 +859,9 @@
           [],
           finalStats,
           hitsToSave,
+          fileHitsToSave,
         );
+        freshAssistantIds = { ...freshAssistantIds, [aid]: true };
         messages = [
           ...messages,
           {
@@ -814,6 +872,7 @@
             attachments: [],
             stats: finalStats,
             kb_hits: hitsToSave,
+            file_hits: fileHitsToSave,
             ts: Math.floor(Date.now() / 1000),
           },
         ];
@@ -875,7 +934,7 @@
           void ipc.copyText(text);
         },
         onPreviewImage: (src, alt) => {
-          lightboxImg = { src, title: alt || '图片预览', path: '' };
+          openSessionLightbox({ src, title: alt || '图片预览', path: '' });
         },
       })
     ) {
@@ -915,6 +974,68 @@
   // 知识库出处关联图片 Base64 缓存与全屏灯箱预览
   let kbImgCache = $state<Record<string, string>>({});
   let lightboxImg = $state<{ src: string; title: string; path: string } | null>(null);
+  let galleryItems = $state<GalleryImage[]>([]);
+  let galleryIndex = $state(0);
+
+  /** 收集当前会话中的全部图片（按出现顺序去重）并全屏打开灯箱 */
+  function openSessionLightbox(target: { src: string; title: string; path?: string }) {
+    const seen = new Set<string>();
+    const list: GalleryImage[] = [];
+    const add = (src: string, title: string, path = '') => {
+      const s = (src || '').trim();
+      if (!s) return;
+      if (seen.has(s)) {
+        // 若已存在且这次带了更完整的 path/title，则补充
+        const existing = list.find((it) => it.src === s);
+        if (existing) {
+          if (path && !existing.path) existing.path = path;
+          if (title && (!existing.title || existing.title === '图片预览')) existing.title = title;
+        }
+        return;
+      }
+      seen.add(s);
+      list.push({ src: s, title: title || '图片预览', path });
+    };
+
+    // 1. 直接从当前会话渲染的 DOM 按顺序收集全部 <img>（涵盖用户附件、Markdown 图片、知识库图库、绘图卡片生成图）
+    if (scroller) {
+      const imgs = scroller.querySelectorAll('img');
+      for (const el of imgs) {
+        const img = el as HTMLImageElement;
+        const src = img.currentSrc || img.getAttribute('src') || '';
+        if (!src || src.startsWith('data:image/svg+xml')) continue;
+        add(src, img.alt || '图片预览', '');
+      }
+    }
+
+    // 2. 确保当前会话历史记录里的用户附件图片也完整入列
+    for (const m of messages) {
+      if (Array.isArray(m.attachments)) {
+        for (const att of m.attachments) {
+          if (att?.kind === 'image' && att.data_url) {
+            add(att.data_url, att.name || '附件图片', '');
+          }
+        }
+      }
+    }
+
+    // 3. 确保当前点击图片一定在列表中并保留其 path/title
+    add(target.src, target.title, target.path || '');
+
+    const idx = Math.max(
+      0,
+      list.findIndex((it) => it.src === target.src),
+    );
+    galleryItems = list;
+    galleryIndex = idx;
+    lightboxImg = { src: target.src, title: target.title, path: target.path || '' };
+  }
+
+  function closeLightbox() {
+    lightboxImg = null;
+    galleryItems = [];
+    galleryIndex = 0;
+  }
 
   function loadKbImage(imgPhysPath: string) {
     if (!imgPhysPath || kbImgCache[imgPhysPath]) return;
@@ -1060,6 +1181,16 @@
     ipc.getSettings().then((s) => {
       enableKnowledgeSearch = s.knowledge?.auto_search ?? false;
     }).catch(() => {});
+    ipc.fsStatus().then((st) => {
+      fileSearchSupported = Boolean(st?.supported);
+    }).catch(() => {
+      fileSearchSupported = false;
+    });
+    ipc.drawOverview().then((ov) => {
+      drawReady = Boolean(ov?.supported && ov.engine_ready && ov.all_required_models_ready);
+    }).catch(() => {
+      drawReady = false;
+    });
     const unP = onPayload(() => {
       openedAt = Date.now();
       win.setAlwaysOnTop(pinned).catch(() => {});
@@ -1135,7 +1266,7 @@
     if (e.key === 'Escape') {
       e.preventDefault();
       if (lightboxImg) {
-        lightboxImg = null;
+        closeLightbox();
       } else if (previewAttachment) {
         previewAttachment = null;
       } else {
@@ -1407,8 +1538,14 @@
                   {#each msg.attachments as att}
                     <button
                       class="att-card"
-                      onclick={() => (previewAttachment = att)}
-                      title="点击放大查看识别画面"
+                      onclick={() => {
+                        if (att.kind === 'image') {
+                          openSessionLightbox({ src: att.data_url, title: att.name, path: '' });
+                        } else {
+                          previewAttachment = att;
+                        }
+                      }}
+                      title={att.kind === 'image' ? '点击全屏浏览会话图片' : '点击放大查看识别画面'}
                     >
                       <img src={att.thumb_url || att.data_url} alt={att.name} />
                       {#if att.kind === 'video'}
@@ -1424,6 +1561,8 @@
         {:else if msg.role === 'assistant'}
           {@const parsed = splitThink(msg.content)}
           {@const optParsed = extractInteractiveOptions(parsed.answer)}
+          {@const fileOpsParsed = extractFileOps(optParsed.body)}
+          {@const drawParsed = extractDrawOps(fileOpsParsed.body)}
           {@const key = String(msg.id ?? i)}
           <div class="msg-row assistant">
             <div class="ai-card">
@@ -1443,8 +1582,28 @@
                 class="md selectable"
                 onclick={(e) => handleContentClick(e, msg.kb_hits)}
               >
-                {@html renderMarkdown(optParsed.body, msg.kb_hits)}
+                {@html renderMarkdown(drawParsed.body, msg.kb_hits)}
               </div>
+              {#if drawParsed.ops.length > 0}
+                {#each drawParsed.ops as dop, di (`${key}-draw-${di}`)}
+                  <DrawOpCard
+                    op={dop}
+                    autoExec={Boolean(msg.id && freshAssistantIds[msg.id])}
+                    fallbackInputImage={findFallbackDrawImage(i)}
+                    onGenerated={(p) => (lastDrawImagePath = p)}
+                    onPreview={(it) => openSessionLightbox(it)}
+                    onToast={flashMsg}
+                  />
+                {/each}
+              {/if}
+              {#if fileOpsParsed.ops.length > 0 && fileSearchSupported}
+                <FileOpsCard
+                  ops={fileOpsParsed.ops}
+                  autoExec={Boolean(msg.id && freshAssistantIds[msg.id])}
+                  msgKey={`msg-${msg.id ?? key}`}
+                  onToast={flashMsg}
+                />
+              {/if}
 
               {#if i === messages.length - 1 && !busy && optParsed.options.length > 0}
                 <div class="interactive-options">
@@ -1480,20 +1639,20 @@
                           tabindex="0"
                           onclick={() => {
                             if (kbImgCache[hit.origin_image!]) {
-                              lightboxImg = {
+                              openSessionLightbox({
                                 src: kbImgCache[hit.origin_image!],
                                 title: hit.title,
                                 path: hit.origin_image!,
-                              };
+                              });
                             }
                           }}
                           onkeydown={(e) => {
                             if (e.key === 'Enter' && kbImgCache[hit.origin_image!]) {
-                              lightboxImg = {
+                              openSessionLightbox({
                                 src: kbImgCache[hit.origin_image!],
                                 title: hit.title,
                                 path: hit.origin_image!,
-                              };
+                              });
                             }
                           }}
                         >
@@ -1563,11 +1722,11 @@
                             title="点击放大查看图片"
                             onclick={(e) => {
                               e.stopPropagation();
-                              lightboxImg = {
+                              openSessionLightbox({
                                 src: kbImgCache[hit.origin_image!],
                                 title: hit.title,
                                 path: hit.origin_image!,
-                              };
+                              });
                             }}
                           >
                             <img
@@ -1608,6 +1767,9 @@
                   </div>
                 </div>
               {/if}
+              {#if msg.file_hits && msg.file_hits.length > 0}
+                <FileSearchResults hits={msg.file_hits} onToast={flashMsg} />
+              {/if}
               <div class="ai-toolbar" class:visible={tts.activeId === `msg-${key}`}>
                 <SpeakButton
                   id={`msg-${key}`}
@@ -1639,7 +1801,12 @@
       {#if stage === 'loading' || stage === 'streaming' || (stage === 'gpu' && streamingOutput)}
         <div class="msg-row assistant">
           <div class="ai-card">
-            {#if searchingWeb}
+            {#if searchingFiles}
+              <div class="state-line">
+                <span class="spinner"></span>
+                <span>📂 正在通过本地文件检索技能查找…</span>
+              </div>
+            {:else if searchingWeb}
               <div class="state-line">
                 <span class="spinner"></span>
                 <span>🌐 正在搜索网络实时信息…</span>
@@ -1686,12 +1853,28 @@
 
             {#if streamParsed.answer}
               {@const streamOpt = extractInteractiveOptions(streamParsed.answer)}
+              {@const streamFileOps = extractFileOps(streamOpt.body)}
+              {@const streamDraw = extractDrawOps(streamFileOps.body)}
               <div
                 class="md selectable"
                 onclick={(e) => handleContentClick(e, lastKnowledgeHits)}
               >
-                {@html renderMarkdown(streamOpt.body, lastKnowledgeHits)}
+                {@html renderMarkdown(streamDraw.body, lastKnowledgeHits)}
               </div>
+              {#if streamDraw.drawPending}
+                <div class="state-line">
+                  <span class="spinner"></span>
+                  <span>正在构建本地绘图/改图指令…</span>
+                </div>
+              {/if}
+              {#if streamFileOps.opsPending}
+                <div class="state-line">
+                  <span class="spinner"></span>
+                  <span>🗂️ 正在生成文件整理计划…</span>
+                </div>
+              {:else if streamFileOps.ops.length > 0 && fileSearchSupported}
+                <FileOpsCard ops={streamFileOps.ops} onToast={flashMsg} />
+              {/if}
               {#if streamOpt.optionsPending}
                 <div class="interactive-options-pending">
                   <span class="pulse-dot"></span>
@@ -1714,20 +1897,20 @@
                           tabindex="0"
                           onclick={() => {
                             if (kbImgCache[hit.origin_image!]) {
-                              lightboxImg = {
+                              openSessionLightbox({
                                 src: kbImgCache[hit.origin_image!],
                                 title: hit.title,
                                 path: hit.origin_image!,
-                              };
+                              });
                             }
                           }}
                           onkeydown={(e) => {
                             if (e.key === 'Enter' && kbImgCache[hit.origin_image!]) {
-                              lightboxImg = {
+                              openSessionLightbox({
                                 src: kbImgCache[hit.origin_image!],
                                 title: hit.title,
                                 path: hit.origin_image!,
-                              };
+                              });
                             }
                           }}
                         >
@@ -1797,11 +1980,11 @@
                             title="点击放大查看图片"
                             onclick={(e) => {
                               e.stopPropagation();
-                              lightboxImg = {
+                              openSessionLightbox({
                                 src: kbImgCache[hit.origin_image!],
                                 title: hit.title,
                                 path: hit.origin_image!,
-                              };
+                              });
                             }}
                           >
                             <img
@@ -1841,6 +2024,9 @@
                     {/each}
                   </div>
                 </div>
+              {/if}
+              {#if lastFileHits.length > 0}
+                <FileSearchResults hits={lastFileHits} onToast={flashMsg} />
               {/if}
             {:else if stage === 'streaming' && !streamParsed.thinking}
               <div class="state-line">
@@ -1933,7 +2119,7 @@
             } else if (e.key === 'Escape') {
               e.preventDefault();
               if (previewAttachment) previewAttachment = null;
-              else if (lightboxImg) lightboxImg = null;
+              else if (lightboxImg) closeLightbox();
               else closeWindow();
             }
           }}
@@ -2061,36 +2247,26 @@
     </div>
   {/if}
 
-  <!-- 知识库关联图片高清全屏预览灯箱 -->
-  {#if lightboxImg}
-    <!-- svelte-ignore a11y_click_events_have_key_events -->
-    <div class="lightbox" onclick={() => (lightboxImg = null)} role="button" tabindex="0">
-      <div class="lightbox-inner" onclick={(e) => e.stopPropagation()} role="presentation">
-        <div class="lightbox-head">
-          <b>🖼️ {lightboxImg.title}</b>
-          {#if lightboxImg.path}
-            <span class="lightbox-info" title={lightboxImg.path}>{lightboxImg.path}</span>
-          {/if}
-          <span class="spacer"></span>
-          {#if lightboxImg.path}
-            <button
-              type="button"
-              class="src-act-btn"
-              style="padding: 3px 10px; font-size: 11px;"
-              onclick={() => {
-                ipc.kbRevealFile(lightboxImg!.path);
-                flashMsg('📂 已在资源管理器中定位原图');
-              }}
-              title="在文件夹中定位此图片"
-            >
-              📂 定位原图
-            </button>
-          {/if}
-          <button class="win-btn close" onclick={() => (lightboxImg = null)}>✕</button>
-        </div>
-        <img src={lightboxImg.src} alt={lightboxImg.title} />
-      </div>
-    </div>
+  <!-- 当前会话图片全屏相册灯箱（支持左右滑动 / 键盘 / 滚轮 / 自动轮播） -->
+  {#if lightboxImg && galleryItems.length > 0}
+    <ImageLightbox
+      items={galleryItems}
+      initialIndex={galleryIndex}
+      onClose={closeLightbox}
+      onCopy={async (item) => {
+        try {
+          await ipc.copyImage(item.src);
+          flashMsg('已复制图片到剪贴板');
+        } catch (e) {
+          flashMsg(`复制失败：${e}`);
+        }
+      }}
+      onReveal={(item) => {
+        if (!item.path) return;
+        ipc.kbRevealFile(item.path);
+        flashMsg('📂 已在资源管理器中定位原图');
+      }}
+    />
   {/if}
 </div>
 

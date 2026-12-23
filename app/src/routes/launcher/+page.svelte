@@ -281,6 +281,8 @@
   async function selectSession(id: string) {
     if (busy) return;
     currentSessionId = id;
+    freshAssistantIds = {};
+    lastDrawImagePath = '';
     errorMsg = '';
     gpu = null;
     messages = await ipc.chatMessageList(id);
@@ -1588,6 +1590,7 @@
                 {#each drawParsed.ops as dop, di (`${key}-draw-${di}`)}
                   <DrawOpCard
                     op={dop}
+                    cardKey={`msg-${msg.id ?? key}-draw-${di}`}
                     autoExec={Boolean(msg.id && freshAssistantIds[msg.id])}
                     fallbackInputImage={findFallbackDrawImage(i)}
                     onGenerated={(p) => (lastDrawImagePath = p)}

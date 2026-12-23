@@ -373,6 +373,7 @@ pub fn run() {
             commands::draw_download_engine,
             commands::draw_download_models,
             commands::draw_cancel_download,
+            commands::draw_cancel_generate,
             commands::draw_generate,
             commands::draw_open_dir,
             commands::draw_pick_models_dir,

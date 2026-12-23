@@ -29,6 +29,8 @@ const SD_RELEASE_API: &str =
 static CANCEL_SLOT: OnceLock<Mutex<Option<Arc<AtomicBool>>>> = OnceLock::new();
 static DRAW_LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
 static DRAW_BUSY: AtomicBool = AtomicBool::new(false);
+static CANCEL_DRAW: AtomicBool = AtomicBool::new(false);
+static ACTIVE_SD_PID: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
 fn cancel_slot() -> &'static Mutex<Option<Arc<AtomicBool>>> {
     CANCEL_SLOT.get_or_init(|| Mutex::new(None))
@@ -300,6 +302,28 @@ pub fn overview(app: &AppHandle) -> DrawOverview {
 pub fn cancel_download() {
     if let Some(flag) = cancel_slot().lock().unwrap().as_ref() {
         flag.store(true, Ordering::SeqCst);
+    }
+}
+
+/// 立即取消当前正在执行的绘图/改图进程（防止卡死或重复触发挤爆显存）
+pub fn cancel_generate() {
+    CANCEL_DRAW.store(true, Ordering::SeqCst);
+    let pid = ACTIVE_SD_PID.swap(0, Ordering::SeqCst);
+    if pid > 0 {
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            let _ = std::process::Command::new("taskkill")
+                .args(["/F", "/T", "/PID", &pid.to_string()])
+                .creation_flags(0x0800_0000)
+                .status();
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = std::process::Command::new("kill")
+                .args(["-9", &pid.to_string()])
+                .status();
+        }
     }
 }
 
@@ -743,6 +767,7 @@ pub async fn generate_image(app: &AppHandle, req: DrawRequest) -> anyhow::Result
     }
 
     let _lock = draw_lock().lock().await;
+    CANCEL_DRAW.store(false, Ordering::SeqCst);
     DRAW_BUSY.store(true, Ordering::SeqCst);
     let _busy = scopeguard_reset(&DRAW_BUSY);
 
@@ -875,13 +900,32 @@ pub async fn generate_image(app: &AppHandle, req: DrawRequest) -> anyhow::Result
         cmd.creation_flags(0x0800_0000);
     }
 
-    let output = cmd.output().await.map_err(|e| {
+    let child = cmd.spawn().map_err(|e| {
         anyhow::anyhow!("启动绘图引擎失败：{e}")
     })?;
+    if let Some(pid) = child.id() {
+        ACTIVE_SD_PID.store(pid, Ordering::SeqCst);
+    }
+
+    let wait_res = tokio::time::timeout(Duration::from_secs(300), child.wait_with_output()).await;
+    ACTIVE_SD_PID.store(0, Ordering::SeqCst);
 
     if let Some((tmp_path, true)) = input_opt {
         let _ = std::fs::remove_file(tmp_path);
     }
+
+    if CANCEL_DRAW.swap(false, Ordering::SeqCst) {
+        anyhow::bail!("已取消绘图任务");
+    }
+
+    let output = match wait_res {
+        Ok(Ok(out)) => out,
+        Ok(Err(e)) => anyhow::bail!("等待绘图引擎退出失败：{e}"),
+        Err(_) => {
+            cancel_generate();
+            anyhow::bail!("绘图任务超时（超过 5 分钟），已自动终止以保护显存");
+        }
+    };
 
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);

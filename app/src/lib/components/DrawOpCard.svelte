@@ -1,11 +1,69 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { ipc } from '$lib/core/ipc';
+  import { fileMediaUrl, ipc } from '$lib/core/ipc';
   import type { DrawOp } from '$lib/core/skills';
-  import type { DrawResult } from '$lib/core/types';
+
+  const CACHE_KEY = 'minibot_draw_card_cache_v1';
+  const MAX_CACHE_ITEMS = 300;
+
+  interface CachedDrawEntry {
+    executed: boolean;
+    path?: string;
+    width?: number;
+    height?: number;
+    steps?: number;
+    mode?: string;
+    elapsed_ms?: number;
+    error?: string;
+    ts: number;
+  }
+
+  // 全局内存守卫：跨组件销毁/重建（切换会话、重新挂载）也绝不重复自动触发同一张卡片
+  const sessionAutoTriggered = new Set<string>();
+  const inFlightKeys = new Set<string>();
+
+  function loadCache(): Record<string, CachedDrawEntry> {
+    try {
+      const raw = localStorage.getItem(CACHE_KEY);
+      if (!raw) return {};
+      const parsed = JSON.parse(raw);
+      return parsed && typeof parsed === 'object' ? parsed : {};
+    } catch {
+      return {};
+    }
+  }
+
+  function saveCache(map: Record<string, CachedDrawEntry>) {
+    try {
+      const keys = Object.keys(map);
+      if (keys.length > MAX_CACHE_ITEMS) {
+        keys
+          .sort((a, b) => (map[a]?.ts ?? 0) - (map[b]?.ts ?? 0))
+          .slice(0, keys.length - MAX_CACHE_ITEMS)
+          .forEach((k) => delete map[k]);
+      }
+      localStorage.setItem(CACHE_KEY, JSON.stringify(map));
+    } catch {
+      // localStorage 满或禁用时忽略
+    }
+  }
+
+  function getCached(key: string): CachedDrawEntry | null {
+    if (!key) return null;
+    const map = loadCache();
+    return map[key] ?? null;
+  }
+
+  function setCached(key: string, entry: CachedDrawEntry) {
+    if (!key) return;
+    const map = loadCache();
+    map[key] = entry;
+    saveCache(map);
+  }
 
   interface Props {
     op: DrawOp;
+    cardKey?: string;
     autoExec?: boolean;
     fallbackInputImage?: string;
     onGenerated?: (path: string, dataUrl: string) => void;
@@ -15,6 +73,7 @@
 
   let {
     op,
+    cardKey = '',
     autoExec = false,
     fallbackInputImage = '',
     onGenerated,
@@ -24,11 +83,57 @@
 
   let running = $state(false);
   let error = $state('');
-  let result = $state<DrawResult | null>(null);
-  let triggered = $state(false);
+  let imgSrc = $state('');
+  let imgPath = $state('');
+  let metaText = $state('');
 
-  async function run() {
+  function formatMeta(w?: number, h?: number, steps?: number, elapsedMs?: number): string {
+    const parts: string[] = [];
+    if (w && h) parts.push(`${w}×${h}`);
+    if (steps) parts.push(`${steps} 步`);
+    if (typeof elapsedMs === 'number' && elapsedMs > 0) {
+      parts.push(`${(elapsedMs / 1000).toFixed(2)}s`);
+    }
+    return parts.join(' · ');
+  }
+
+  async function restoreFromCache() {
+    const cached = getCached(cardKey);
+    if (!cached) return false;
+    if (cached.path) {
+      imgPath = cached.path;
+      // 优先走零拷贝本地媒体协议 URL，避免把几 MB base64 塞进响应式状态
+      imgSrc = fileMediaUrl(cached.path);
+      metaText = formatMeta(cached.width, cached.height, cached.steps, cached.elapsed_ms);
+      onGenerated?.(cached.path, '');
+    } else if (cached.error) {
+      error = cached.error;
+    }
+    return cached.executed;
+  }
+
+  async function handleImgError() {
+    // 若本地媒体 URL 加载失败且有物理路径，尝试回退 readImageFile
+    if (imgPath && !imgSrc.startsWith('data:image/')) {
+      try {
+        imgSrc = await ipc.readImageFile(imgPath);
+      } catch {
+        // 文件可能已被移动或删除
+      }
+    }
+  }
+
+  async function run(isManual = false) {
     if (running) return;
+    if (cardKey && !isManual && (inFlightKeys.has(cardKey) || sessionAutoTriggered.has(cardKey))) {
+      return;
+    }
+    if (cardKey) {
+      inFlightKeys.add(cardKey);
+      sessionAutoTriggered.add(cardKey);
+      // 执行前先持久化标记 executed=true，防止生成中途重启/切会话导致死循环重跑
+      setCached(cardKey, { executed: true, path: imgPath || undefined, ts: Date.now() });
+    }
     running = true;
     error = '';
     try {
@@ -48,19 +153,54 @@
         strength: op.strength,
         seed: op.seed,
       });
-      result = res;
+      imgPath = res.path;
+      // 展示阶段优先走 data_url 立即渲染；持久化仅保存轻量 path
+      imgSrc = res.data_url;
+      metaText = formatMeta(res.width, res.height, res.steps, res.elapsed_ms);
+      if (cardKey) {
+        setCached(cardKey, {
+          executed: true,
+          path: res.path,
+          width: res.width,
+          height: res.height,
+          steps: res.steps,
+          mode: res.mode,
+          elapsed_ms: res.elapsed_ms,
+          ts: Date.now(),
+        });
+      }
       onGenerated?.(res.path, res.data_url);
     } catch (e) {
-      error = String(e);
+      const msg = String(e);
+      error = msg;
+      if (cardKey) {
+        setCached(cardKey, {
+          executed: true,
+          path: imgPath || undefined,
+          error: msg,
+          ts: Date.now(),
+        });
+      }
     } finally {
+      if (cardKey) inFlightKeys.delete(cardKey);
       running = false;
     }
   }
 
-  async function copyImg() {
-    if (!result?.data_url) return;
+  async function cancel() {
     try {
-      await ipc.copyImage(result.data_url);
+      await ipc.drawCancelGenerate();
+      onToast?.('已发送取消绘图指令');
+    } catch (e) {
+      onToast?.(`取消失败：${e}`);
+    }
+  }
+
+  async function copyImg() {
+    if (!imgSrc) return;
+    try {
+      const data = imgSrc.startsWith('data:') ? imgSrc : await ipc.readImageFile(imgPath);
+      await ipc.copyImage(data);
       onToast?.('已复制图片到剪贴板');
     } catch (e) {
       onToast?.(`复制失败：${e}`);
@@ -68,18 +208,19 @@
   }
 
   async function openImg() {
-    if (!result?.path) return;
+    if (!imgPath) return;
     try {
-      await ipc.fsOpenPath(result.path);
+      await ipc.fsOpenPath(imgPath);
     } catch (e) {
       onToast?.(`打开失败：${e}`);
     }
   }
 
-  onMount(() => {
-    if (autoExec && !triggered) {
-      triggered = true;
-      void run();
+  onMount(async () => {
+    const alreadyExecuted = await restoreFromCache();
+    // 严格守卫：只有「当前新回复」且「从未执行过」且「内存未在执行」才自动调度 1 次
+    if (autoExec && !alreadyExecuted && (!cardKey || !sessionAutoTriggered.has(cardKey))) {
+      void run(false);
     }
   });
 </script>
@@ -91,13 +232,19 @@
     </span>
     <span class="draw-prompt" title={op.prompt}>{op.prompt}</span>
     <div class="draw-actions">
-      {#if result}
+      {#if imgSrc && !running}
         <button type="button" class="d-btn" onclick={copyImg}>复制</button>
-        <button type="button" class="d-btn" onclick={openImg}>打开</button>
+        {#if imgPath}
+          <button type="button" class="d-btn" onclick={openImg}>打开</button>
+        {/if}
       {/if}
-      <button type="button" class="d-btn primary" onclick={run} disabled={running}>
-        {running ? '生成中…' : result ? '重新生成' : '立即生成'}
-      </button>
+      {#if running}
+        <button type="button" class="d-btn danger" onclick={cancel}>取消</button>
+      {:else}
+        <button type="button" class="d-btn primary" onclick={() => run(true)}>
+          {imgSrc ? '重新生成' : '立即生成'}
+        </button>
+      {/if}
     </div>
   </div>
 
@@ -108,21 +255,25 @@
     </div>
   {:else if error}
     <div class="draw-err">{error}</div>
-  {:else if result}
+  {:else if imgSrc}
     <div class="draw-preview">
       <button
         type="button"
         class="draw-img-btn"
-        onclick={() =>
-          result &&
-          onPreview?.({ src: result.data_url, title: op.prompt, path: result.path })}
+        onclick={() => onPreview?.({ src: imgSrc, title: op.prompt, path: imgPath })}
         title="点击全屏浏览"
       >
-        <img src={result.data_url} alt={op.prompt} />
+        <img
+          src={imgSrc}
+          alt={op.prompt}
+          loading="lazy"
+          decoding="async"
+          onerror={handleImgError}
+        />
       </button>
-      <div class="draw-meta">
-        {result.width}×{result.height} · {result.steps} 步 · {(result.elapsed_ms / 1000).toFixed(2)}s
-      </div>
+      {#if metaText}
+        <div class="draw-meta">{metaText}</div>
+      {/if}
     </div>
   {/if}
 </div>
@@ -184,6 +335,11 @@
     background: var(--accent-blue, #3b82f6);
     border-color: transparent;
     color: #fff;
+  }
+  .d-btn.danger {
+    background: rgba(239, 68, 68, 0.18);
+    border-color: rgba(239, 68, 68, 0.45);
+    color: #f87171;
   }
   .d-btn:disabled {
     opacity: 0.5;

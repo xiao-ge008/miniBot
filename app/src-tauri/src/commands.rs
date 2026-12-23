@@ -1295,6 +1295,11 @@ pub fn draw_cancel_download() {
 }
 
 #[tauri::command]
+pub fn draw_cancel_generate() {
+    crate::draw::cancel_generate();
+}
+
+#[tauri::command]
 pub async fn draw_generate(
     app: AppHandle,
     req: crate::draw::DrawRequest,

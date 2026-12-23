@@ -600,6 +600,7 @@ export const ipc = {
     return invoke<DrawOverview>('draw_download_models', { part, mirror, onProgress: ch });
   },
   drawCancelDownload: () => invoke<void>('draw_cancel_download'),
+  drawCancelGenerate: () => invoke<void>('draw_cancel_generate'),
   drawGenerate: (req: DrawRequest) => invoke<DrawResult>('draw_generate', { req }),
   drawOpenDir: (kind?: 'engine' | 'models') => invoke<void>('draw_open_dir', { kind }),
   drawPickModelsDir: () => invoke<string | null>('draw_pick_models_dir'),

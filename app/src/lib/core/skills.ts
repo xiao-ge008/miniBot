@@ -73,9 +73,10 @@ export const FILE_SEARCH_SKILL: BuiltinSkill = {
 当前 Windows 版 miniBot 已内置毫秒级本地文件检索引擎（类似 Everything，支持实时索引与图片/视频/音频/文本聊天区直接预览播放）以及安全文件整理能力（创建文件夹、重命名、移动归档、复制）。
 
 一、查找与预览：
-1. 当用户提出查找、搜索、定位、打开、播放或整理本地文件/图片/视频/音频/文档/代码时，系统会自动触发本地检索并将命中的【本地文件检索结果】注入当前上下文，同时在聊天区渲染可点击的文件卡片（支持按 全部 / 图片 / 视频 / 音频 / 文本 筛选）；
-2. 请直接基于检索结果简洁、准确地回答用户，并提醒用户可以直接点击下方卡片在聊天区观看图片、播放视频/音频或预览文本内容，或点击「↗ 默认打开」「📂 定位」操作；
-3. 若提示正在首次扫描建立索引，请如实告知用户稍等几秒再试；若未命中结果，可建议用户换用更短的关键词或高级语法（如 \`*.mp4\`、\`ext:png size:>1mb\`、\`path:Downloads\`、\`content:关键词\`）。
+1. 你**已经拥有**完整的本地文件检索工具！**严禁**回复“我无法访问你的本地文件”“我没有搜索文件的工具”“我不会使用搜索文件工具”或要求用户自己去打开资源管理器查找。
+2. 当用户提出查找、搜索、定位、打开、播放或整理本地文件/图片/视频/音频/文档/代码时，系统会自动触发本地检索并将命中的【本地文件检索结果】注入当前上下文，同时在聊天区渲染可点击的文件卡片（支持按 全部 / 图片 / 视频 / 音频 / 文本 筛选）；
+3. 请直接基于检索结果简洁、准确地回答用户（若上下文注明使用了“宽松兜底匹配”，请如实提示用户这是相近结果），并提醒用户可以直接点击下方卡片在聊天区观看图片、播放视频/音频或预览文本内容，或点击「↗ 默认打开」「📂 定位」操作；
+4. 若提示正在首次扫描建立索引，请如实告知用户稍等几秒再试；若本轮上下文未出现【本地文件检索结果】或未命中结果，请礼貌说明暂未匹配到文件，并给出可直接复制发送的更精准检索词示例（如 \`*.mp4\`、\`ext:png size:>1mb\`、\`path:Downloads 关键词\`、\`content:关键词\`），引导用户立即重搜。
 
 二、整理、写入与删除文件（分层安全策略）：
 当用户要求**创建文件夹、重命名/改文件名、移动/归档/分类整理、复制/备份、创建/写入/修改/追加文本文件、删除文件**时，输出一个 \`\`\`fileops JSON 代码块（聊天框会自动解析执行）：
@@ -125,25 +126,33 @@ export function detectFileSearchIntent(raw: string): boolean {
     return false;
   }
 
-  // 3. 明确的文件/媒体查找、整理、写入或删除动词 + 目标词
+  // 3. 明确的文件/媒体查找、查询、位置询问、整理、写入或删除意图
   const hasSearchVerb =
-    /(帮我|给我|帮忙)?(找一下|找找|查找|搜索|搜一下|搜找|定位|翻一下|看看|有没有|打开|播放|预览|调出|整理|归档|分类|重命名|改名|改一下名|移动|搬到|移到|复制到|备份|写入|写进|写到|追加|保存到|保存为|新建文件|创建文件|新建文本|删除|删掉|移除|清理|新建文件夹|创建文件夹|建个文件夹|找)/.test(
+    /(帮我|给我|帮忙|麻烦)?(找一下|找找|找出|找下|查找|查一下|查下|搜索|搜一下|搜找|搜下|定位|翻一下|列出|列一下|显示|看看|有没有|有啥|有哪些|在哪|在哪里|在哪个|放哪|存哪|打开|播放|预览|调出|整理|归档|分类|重命名|改名|改一下名|移动|搬到|移到|复制到|备份|写入|写进|写到|追加|保存到|保存为|新建文件|创建文件|新建文本|删除|删掉|移除|清理|新建文件夹|创建文件夹|建个文件夹|找|搜|查)/.test(
       s,
     );
   const hasLocalHint =
-    /(电脑里|电脑上|本地|磁盘|硬盘|桌面|下载目录|下载文件夹|文档里|目录里|文件夹|路径|[a-z]:\\)/i.test(s);
+    /(电脑里|电脑上|本机|本地|磁盘|硬盘|桌面|下载目录|下载文件夹|文档里|文档目录|目录里|文件夹|目录|路径|[a-z]盘|[a-z]:\\)/i.test(
+      s,
+    );
   const hasFileNoun =
     /(文件|图片|照片|截图|壁纸|相片|视频|录像|影片|电影|动画|音频|音乐|录音|歌曲|文本|代码|日志|笔记|文档|报告|压缩包|表格|课件|源码|\.(jpg|jpeg|png|gif|webp|bmp|svg|mp4|webm|mkv|mov|avi|mp3|wav|flac|m4a|ogg|txt|md|json|yaml|yml|toml|xml|csv|log|rs|ts|tsx|js|jsx|py|go|java|pdf|doc|docx|xls|xlsx|ppt|pptx|zip|7z|rar)\b)/i.test(
       s,
     );
-  const hasExtToken = /\b(png|jpg|jpeg|webp|gif|mp4|mkv|mov|avi|webm|mp3|wav|flac|m4a|txt|md|json|log|pdf|docx|xlsx|zip|7z)\b/i.test(
-    lower,
-  );
+  const hasExtToken =
+    /\b(png|jpg|jpeg|webp|gif|bmp|svg|mp4|mkv|mov|avi|webm|mp3|wav|flac|m4a|ogg|txt|md|json|yaml|yml|csv|log|pdf|doc|docx|xls|xlsx|ppt|pptx|zip|7z|rar)\b/i.test(
+      lower,
+    );
+  const hasQuotedFile = /["'「『《][^"'」』》]{1,64}["'」』》]/.test(s);
 
-  if (hasSearchVerb && (hasFileNoun || hasLocalHint || hasExtToken)) {
+  if (hasSearchVerb && (hasFileNoun || hasLocalHint || hasExtToken || hasQuotedFile)) {
     return true;
   }
-  if (hasLocalHint && (hasFileNoun || hasExtToken)) {
+  if (hasLocalHint && (hasFileNoun || hasExtToken || hasQuotedFile)) {
+    return true;
+  }
+  // 用户直接询问本地位置，例如“xxx 在哪 / xxx 存在哪个目录”
+  if (/(在哪里|在哪儿|在哪|在哪个文件夹|在哪个目录)/.test(s) && s.length <= 60) {
     return true;
   }
   return false;

@@ -174,11 +174,19 @@ fn format_size(bytes: u64) -> String {
 }
 
 /// 将命中列表格式化为给智能体阅读的参考上下文
-pub fn format_hits_context(query: &str, total: usize, took_ms: f64, hits: &[FileSearchHit]) -> String {
+pub fn format_hits_context(
+    query: &str,
+    effective_query: &str,
+    is_fallback: bool,
+    total: usize,
+    took_ms: f64,
+    hits: &[FileSearchHit],
+) -> String {
     if hits.is_empty() {
         return format!(
-            "\n\n【本地文件检索结果（关键词：{}）】\n未在本地索引中找到匹配的文件。\n",
-            query
+            "\n\n【本地文件检索结果（原始提问：{}，实际查询：{}）】\n未在本地索引中找到匹配的文件。\n提示：你已具备本地文件检索能力，请直接告知用户暂未命中，并建议换用更短关键词或高级语法（如 `ext:mp4`、`path:Downloads 关键词`、`content:关键词`）。\n",
+            query,
+            if effective_query.is_empty() { "无" } else { effective_query }
         );
     }
     let mut lines = Vec::with_capacity(hits.len());
@@ -205,9 +213,16 @@ pub fn format_hits_context(query: &str, total: usize, took_ms: f64, hits: &[File
             h.path
         ));
     }
+    let mode_note = if is_fallback {
+        "（未找到精确匹配，已自动放宽条件返回相近结果，请在回复中如实说明）"
+    } else {
+        "（精确匹配）"
+    };
     format!(
-        "\n\n【本地文件检索结果（关键词：{}，共命中 {} 项，耗时 {:.1}ms，展示前 {} 项）】\n{}\n\n请基于以上本地文件搜索结果简洁准确地回复用户；用户可在聊天区域直接点击卡片预览图片、播放视频/音频或查看文本内容。\n",
+        "\n\n【本地文件检索结果（关键词：{}，实际查询：{} {}，共命中 {} 项，耗时 {:.1}ms，展示前 {} 项）】\n{}\n\n请基于以上本地文件搜索结果简洁准确地回复用户；用户可在聊天区域直接点击卡片预览图片、播放视频/音频或查看文本内容。\n",
         query,
+        effective_query,
+        mode_note,
         total,
         took_ms,
         hits.len(),
@@ -462,14 +477,48 @@ pub fn serve_mbfile_request(req: &tauri::http::Request<Vec<u8>>) -> tauri::http:
 /// 解析后的自然语言检索意图
 pub struct ParsedIntent {
     pub keywords: Vec<String>,
+    pub quoted_keywords: Vec<String>,
     pub category: String,
     pub path_hints: Vec<String>,
     pub exact_exts: Vec<String>,
     pub prefer_recent: bool,
+    pub prefer_folder: bool,
     pub is_advanced: bool,
 }
 
-/// 从自然语言提问中自动提取：关键词 / 文件分类 / 目录提示 / 精确扩展名 / 时间排序倾向
+/// 提取引号/书名号中的精确文件名关键词（避免被停用词误删）
+fn extract_quoted_terms(s: &str) -> Vec<String> {
+    let pairs = [
+        ('"', '"'),
+        ('\'', '\''),
+        ('“', '”'),
+        ('‘', '’'),
+        ('「', '」'),
+        ('『', '』'),
+        ('《', '》'),
+    ];
+    let chars: Vec<char> = s.chars().collect();
+    let mut out: Vec<String> = Vec::new();
+    let mut i = 0;
+    while i < chars.len() {
+        if let Some(&(_, close)) = pairs.iter().find(|&&(open, _)| open == chars[i]) {
+            if let Some(rel_end) = chars[i + 1..].iter().position(|&c| c == close) {
+                let end = i + 1 + rel_end;
+                let inner: String = chars[i + 1..end].iter().collect();
+                let trimmed = inner.trim();
+                if !trimmed.is_empty() && trimmed.chars().count() <= 80 {
+                    out.push(trimmed.to_string());
+                }
+                i = end + 1;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    out
+}
+
+/// 从自然语言提问中自动提取：关键词 / 引号精确词 / 文件分类 / 目录提示 / 精确扩展名 / 时间排序倾向 / 文件夹倾向
 pub fn parse_natural_intent(raw: &str, explicit_category: &str) -> ParsedIntent {
     let trimmed = raw.trim();
     let lower = trimmed.to_ascii_lowercase();
@@ -500,13 +549,25 @@ pub fn parse_natural_intent(raw: &str, explicit_category: &str) -> ParsedIntent 
     if is_advanced {
         return ParsedIntent {
             keywords: vec![trimmed.to_string()],
+            quoted_keywords: Vec::new(),
             category,
             path_hints: Vec::new(),
             exact_exts: Vec::new(),
             prefer_recent: false,
+            prefer_folder: false,
             is_advanced: true,
         };
     }
+
+    let quoted_keywords = extract_quoted_terms(trimmed);
+
+    // 是否明确是在找文件夹/目录（而不是“某个文件夹里的文件”）
+    let prefer_folder = contains_any(
+        &lower,
+        &["找文件夹", "搜文件夹", "查文件夹", "哪些文件夹", "有什么文件夹", "找目录", "搜目录", "哪些目录"],
+    ) || (contains_any(&lower, &["文件夹", "目录"])
+        && !contains_any(&lower, &["文件夹里", "目录里", "里的", "中的", "下的", "里面的"])
+        && category == "all");
 
     // 1. 识别常用目录语义提示（转为 path:，不放入文件名关键词里）
     let mut path_hints: Vec<String> = Vec::new();
@@ -551,8 +612,8 @@ pub fn parse_natural_intent(raw: &str, explicit_category: &str) -> ParsedIntent 
         .replace(
             [
                 '，', '。', '？', '！', '、', '；', '：', '“', '”', '‘', '’',
-                '（', '）', '【', '】', '《', '》', ',', '?', '!', ';', '"', '\'',
-                '(', ')', '[', ']',
+                '「', '」', '『', '』', '（', '）', '【', '】', '《', '》',
+                ',', '?', '!', ';', '"', '\'', '(', ')', '[', ']',
             ],
             " ",
         );
@@ -571,25 +632,30 @@ pub fn parse_natural_intent(raw: &str, explicit_category: &str) -> ParsedIntent 
     // 按长度降序剥离短语停用词（先删长短语避免残片）
     let phrases = [
         "请帮我找一下", "请帮我查找", "帮我找一下", "帮我搜一下", "帮我查一下",
-        "帮我找找", "帮我查找", "帮我搜索", "帮我整理", "帮我打开", "帮我播放",
-        "帮我删除", "帮我删掉", "帮我清理", "帮我看看", "帮我找", "帮我搜",
-        "给我找一下", "给我搜一下", "给我看看", "下载文件夹", "下载目录", "文档目录",
+        "帮我找找", "帮我查找", "帮我搜索", "帮我找出", "帮我列出", "帮我整理",
+        "帮我打开", "帮我播放", "帮我删除", "帮我删掉", "帮我清理", "帮我看看",
+        "帮我找下", "帮我搜下", "帮我查下", "帮我找", "帮我搜", "帮我查",
+        "给我找一下", "给我搜一下", "给我看看", "给我列出",
+        "在哪个文件夹", "在哪个目录", "存放在哪里", "保存在哪里",
+        "下载文件夹", "下载目录", "文档目录",
         "图片文件夹", "图片目录", "视频文件夹", "视频目录", "音乐文件夹", "音乐目录",
         "桌面上的", "桌面上", "桌面里", "电脑里的", "电脑里", "电脑上",
-        "本地里的", "本地的", "文件夹里", "目录里", "磁盘里", "硬盘里",
-        "找一下", "搜一下", "查一下", "翻一下", "看一下", "找找", "查找", "搜索",
-        "有没有", "关于", "所有的", "所有", "最近的", "最近", "最新的", "最新",
+        "本机里的", "本机里", "本地里的", "本地的", "文件夹里", "目录里", "磁盘里", "硬盘里",
+        "找一下", "搜一下", "查一下", "翻一下", "看一下", "列一下", "找找", "找出", "找下", "搜下", "查下", "查找", "搜索", "列出",
+        "在哪里", "在哪儿", "在哪", "有哪些", "有什么", "有没有", "有啥", "放哪", "存哪",
+        "文件名叫", "文件名为", "名字叫", "叫做", "名叫", "名为", "文件名", "扩展名", "后缀是", "后缀为",
+        "包含", "带有", "含有", "关于", "所有的", "所有", "最近的", "最近", "最新的", "最新",
         "刚才的", "刚刚的", "今天的", "昨天的", "前天的", "这周的", "本周的",
-        "上面的", "里面的", "下面的", "中的", "里的", "上的", "下的",
-        "的文件", "文件", "文件夹", "目录", "路径", "电脑", "本地", "系统",
+        "里面的", "里边的", "上面的", "下面的", "其中的", "中的", "里的", "上的", "下的",
+        "的文件", "文件", "文件夹", "目录", "路径", "格式", "电脑", "本机", "本地", "系统",
         "图片", "照片", "截图", "壁纸", "相片", "视频", "录像", "影片", "电影", "动画",
         "音频", "音乐", "录音", "歌曲", "文本", "代码", "日志", "笔记", "文档", "表格",
-        "压缩包", "桌面", "下载", "相册", "我的", "一下", "给我", "帮我", "请问",
-        "能不能", "可以", "我想", "我要", "看看", "播放", "打开", "预览", "定位",
+        "压缩包", "桌面", "下载", "相册", "我的", "一下", "给我", "帮我", "请问", "麻烦",
+        "能不能", "可以", "我想", "我要", "显示", "看看", "播放", "打开", "预览", "定位",
         "整理", "归档", "分类", "重命名", "改名", "移动", "复制", "备份",
         "删除", "删掉", "移除", "清理", "写入", "写进", "追加", "保存", "创建", "新建",
-        "找到", "查找", "搜索", "里面", "上面", "下面", "一个", "一些", "那个", "这个",
-        "什么", "哪些", "哪里", "在哪", "有没有",
+        "找到", "里边", "里面", "上面", "下面", "这边", "那边", "出来", "一个", "一些", "那个", "这个",
+        "什么", "哪些", "哪个", "哪里", "多少",
     ];
     for f in phrases {
         cleaned = cleaned.replace(f, " ");
@@ -620,7 +686,7 @@ pub fn parse_natural_intent(raw: &str, explicit_category: &str) -> ParsedIntent 
             "我" | "你" | "他" | "她" | "的" | "了" | "吗" | "呢" | "吧" | "啊" | "把" | "给" | "被"
                 | "在" | "有" | "无" | "是" | "个" | "张" | "段" | "份" | "条" | "些" | "那" | "这"
                 | "里" | "上" | "下" | "中" | "到" | "去" | "来" | "和" | "与" | "或" | "盘" | "找"
-                | "搜" | "查" | "看" | "帮" | "请" | "让" | "叫" | "名"
+                | "搜" | "查" | "看" | "帮" | "请" | "让" | "叫" | "名" | "放" | "存" | "列"
         ) {
             continue;
         }
@@ -632,15 +698,19 @@ pub fn parse_natural_intent(raw: &str, explicit_category: &str) -> ParsedIntent 
             }
             continue;
         }
-        keywords.push(tok.to_string());
+        if !keywords.contains(&tok.to_string()) {
+            keywords.push(tok.to_string());
+        }
     }
 
     ParsedIntent {
         keywords,
+        quoted_keywords,
         category,
         path_hints,
         exact_exts,
         prefer_recent,
+        prefer_folder,
         is_advanced: false,
     }
 }
@@ -853,27 +923,72 @@ mod win_impl {
                 Some(search(idx_g, &q, &opts))
             };
 
-            // 构造多级渐进查询候选（从精准到宽松，避免自然语言废词导致 0 命中）
-            let mut candidates: Vec<String> = Vec::new();
-            if intent.is_advanced {
-                candidates.push(raw_query.trim().to_string());
+            // 构造多级渐进查询候选（从精准到宽松，优先文件避免短文件夹名刷屏）
+            let mut candidates: Vec<(String, bool)> = Vec::new();
+            let kind_clause: Option<&str> = if intent.prefer_folder {
+                Some("kind:dir")
+            } else if ext_clause.is_none() {
+                // 未限定扩展名时，优先只匹配文件，避免大量目录抢占结果位
+                Some("kind:file")
             } else {
-                // 1) 最精准：关键词 + path_hints + ext
+                None
+            };
+
+            if intent.is_advanced {
+                candidates.push((raw_query.trim().to_string(), false));
+            } else {
+                // 0) 若用户输入了引号/书名号包裹的精确词，优先级最高
+                if !intent.quoted_keywords.is_empty() {
+                    let mut p0 = intent.quoted_keywords.clone();
+                    p0.extend(path_clause.clone());
+                    if let Some(ref ec) = ext_clause {
+                        p0.push(ec.clone());
+                    }
+                    if let Some(kc) = kind_clause {
+                        p0.push(kc.to_string());
+                    }
+                    candidates.push((p0.join(" "), false));
+
+                    // 引号词去掉 ext/kind 限制再试一次
+                    let mut p0b = intent.quoted_keywords.clone();
+                    p0b.extend(path_clause.clone());
+                    candidates.push((p0b.join(" "), false));
+                }
+
+                // 1) 最精准：关键词 + path_hints + ext + kind
                 let mut parts1 = intent.keywords.clone();
                 parts1.extend(path_clause.clone());
                 if let Some(ref ec) = ext_clause {
                     parts1.push(ec.clone());
                 }
-                candidates.push(parts1.join(" "));
+                if let Some(kc) = kind_clause {
+                    parts1.push(kc.to_string());
+                }
+                candidates.push((parts1.join(" "), false));
+
+                // 1b) 去掉 kind 限制（如果前面加了 kind:file，允许命中同名文件夹）
+                if kind_clause.is_some() && !intent.keywords.is_empty() {
+                    let mut parts1b = intent.keywords.clone();
+                    parts1b.extend(path_clause.clone());
+                    if let Some(ref ec) = ext_clause {
+                        parts1b.push(ec.clone());
+                    }
+                    candidates.push((parts1b.join(" "), false));
+                }
 
                 // 2) 去掉 ext 限制：关键词 + path_hints（应对类型词与扩展名不完全一致）
                 if ext_clause.is_some() && !intent.keywords.is_empty() {
                     let mut parts2 = intent.keywords.clone();
                     parts2.extend(path_clause.clone());
-                    candidates.push(parts2.join(" "));
+                    parts2.push("kind:file".into());
+                    candidates.push((parts2.join(" "), true));
+
+                    let mut parts2b = intent.keywords.clone();
+                    parts2b.extend(path_clause.clone());
+                    candidates.push((parts2b.join(" "), true));
                 }
 
-                // 3) 把关键词当作完整路径匹配：path:kw + path_hints + ext（例如 "找 miniBot 里的 png"）
+                // 3) 把关键词当作完整路径匹配：path:kw + path_hints + ext + kind:file（例如 "找 miniBot 里的 png"）
                 if !intent.keywords.is_empty() {
                     let mut parts3: Vec<String> = intent
                         .keywords
@@ -883,10 +998,12 @@ mod win_impl {
                     parts3.extend(path_clause.clone());
                     if let Some(ref ec) = ext_clause {
                         parts3.push(ec.clone());
+                    } else if !intent.prefer_folder {
+                        parts3.push("kind:file".into());
                     }
-                    candidates.push(parts3.join(" "));
+                    candidates.push((parts3.join(" "), true));
 
-                    // 3b) path:kw 不限扩展名
+                    // 3b) path:kw 不限扩展名/类型
                     if ext_clause.is_some() {
                         let mut parts3b: Vec<String> = intent
                             .keywords
@@ -894,46 +1011,54 @@ mod win_impl {
                             .map(|k| format!("path:{k}"))
                             .collect();
                         parts3b.extend(path_clause.clone());
-                        candidates.push(parts3b.join(" "));
+                        if !intent.prefer_folder {
+                            parts3b.push("kind:file".into());
+                        }
+                        candidates.push((parts3b.join(" "), true));
                     }
                 }
 
-                // 4) 仅按路径提示 + 分类（去掉未命中的自然语言杂词，按最新修改返回）
-                if !path_clause.is_empty() || ext_clause.is_some() {
-                    let mut parts4 = path_clause.clone();
-                    if let Some(ref ec) = ext_clause {
-                        parts4.push(ec.clone());
-                    }
-                    if !parts4.is_empty() {
-                        candidates.push(parts4.join(" "));
-                    }
-                }
-
-                // 5) 多关键词时，取最长/最有区分度的单个词尝试（name 或 path）
+                // 4) 多关键词时，取最长/最有区分度的单个词尝试（优先 file）
                 if intent.keywords.len() > 1 {
                     if let Some(best_kw) = intent.keywords.iter().max_by_key(|k| k.len()) {
-                        candidates.push(best_kw.clone());
-                        candidates.push(format!("path:{best_kw}"));
+                        candidates.push((format!("{best_kw} kind:file"), true));
+                        candidates.push((best_kw.clone(), true));
+                    }
+                }
+
+                // 5) 仅按路径提示 + 分类（去掉未命中的自然语言杂词，按最新修改返回）
+                if !path_clause.is_empty() || ext_clause.is_some() {
+                    let mut parts5 = path_clause.clone();
+                    if let Some(ref ec) = ext_clause {
+                        parts5.push(ec.clone());
+                    }
+                    if let Some(kc) = kind_clause {
+                        parts5.push(kc.to_string());
+                    }
+                    if !parts5.is_empty() {
+                        candidates.push((parts5.join(" "), true));
                     }
                 }
             }
 
             // 去重候选查询
-            let mut dedup: Vec<String> = Vec::new();
-            for c in candidates {
+            let mut dedup: Vec<(String, bool)> = Vec::new();
+            for (c, fb) in candidates {
                 let t = c.trim().to_string();
-                if !dedup.contains(&t) {
-                    dedup.push(t);
+                if !t.is_empty() && !dedup.iter().any(|(x, _)| x == &t) {
+                    dedup.push((t, fb));
                 }
             }
 
             let idx_guard = shared_idx.read();
-            let mut effective = dedup.first().cloned().unwrap_or_default();
+            let mut effective = dedup.first().map(|(s, _)| s.clone()).unwrap_or_default();
+            let mut is_fallback = false;
             let mut chosen: Option<crate::filesearch::core::search::SearchResult> = None;
-            for (i, q_str) in dedup.iter().enumerate() {
+            for (i, (q_str, fb)) in dedup.iter().enumerate() {
                 if let Some(r) = run_q(&idx_guard, q_str) {
                     if !r.hits.is_empty() || i + 1 == dedup.len() {
                         effective = q_str.clone();
+                        is_fallback = *fb && !r.hits.is_empty();
                         chosen = Some(r);
                         break;
                     }
@@ -976,12 +1101,12 @@ mod win_impl {
             let took_ms = t0.elapsed().as_secs_f64() * 1000.0;
             let total = res.total as usize;
             eprintln!(
-                "[filesearch] raw={raw_query:?} -> effective={effective:?} | cat={detected_cat} | hits={}/{} | {:.1}ms",
+                "[filesearch] raw={raw_query:?} -> effective={effective:?} (fallback={is_fallback}) | cat={detected_cat} | hits={}/{} | {:.1}ms",
                 hits.len(),
                 total,
                 took_ms
             );
-            let ctx = format_hits_context(raw_query, total, took_ms, &hits);
+            let ctx = format_hits_context(raw_query, &effective, is_fallback, total, took_ms, &hits);
 
             FileSearchResponse {
                 query: raw_query.to_string(),

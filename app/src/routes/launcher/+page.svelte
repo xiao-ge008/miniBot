@@ -761,6 +761,16 @@
       }
     }
 
+    // 兜底检查本地文件检索引擎状态，防止窗口刚打开时的异步竞态导致技能未注入/检索未触发
+    if (!fileSearchSupported && userQuery && !isDefaultMediaPrompt) {
+      try {
+        const fsSt = await ipc.fsStatus();
+        fileSearchSupported = Boolean(fsSt?.supported);
+      } catch {
+        fileSearchSupported = false;
+      }
+    }
+
     if (
       fileSearchSupported &&
       userQuery &&

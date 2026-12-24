@@ -267,10 +267,11 @@
 <style>
   .fs-box {
     margin-top: 10px;
-    border: 1px solid rgba(255, 255, 255, 0.1);
-    background: rgba(255, 255, 255, 0.03);
+    border: 1px solid var(--border);
+    background: color-mix(in srgb, var(--panel) 72%, var(--bg-solid));
     border-radius: 10px;
     padding: 8px 10px;
+    color: var(--fg);
   }
 
   .fs-head {
@@ -285,7 +286,7 @@
   .fs-title {
     font-size: 12px;
     font-weight: 600;
-    color: rgba(255, 255, 255, 0.85);
+    color: var(--fg);
   }
 
   .fs-filters {
@@ -301,26 +302,27 @@
     padding: 2px 8px;
     font-size: 11px;
     border-radius: 999px;
-    border: 1px solid rgba(255, 255, 255, 0.12);
-    background: transparent;
-    color: rgba(255, 255, 255, 0.7);
+    border: 1px solid var(--border);
+    background: var(--panel-elevated);
+    color: var(--fg-dim);
     cursor: pointer;
     transition: all 0.15s ease;
   }
 
   .fs-chip:hover {
-    background: rgba(255, 255, 255, 0.08);
-    color: #fff;
+    background: var(--hover);
+    color: var(--fg);
   }
 
   .fs-chip.active {
-    background: rgba(99, 102, 241, 0.25);
-    border-color: rgba(129, 140, 248, 0.65);
-    color: #e0e7ff;
+    background: color-mix(in srgb, var(--accent-blue) 16%, var(--panel-elevated));
+    border-color: color-mix(in srgb, var(--accent-blue) 52%, transparent);
+    color: var(--accent-blue);
+    font-weight: 600;
   }
 
   .fs-count {
-    opacity: 0.75;
+    opacity: 0.85;
     font-size: 10px;
   }
 
@@ -337,16 +339,16 @@
     align-items: center;
     justify-content: space-between;
     gap: 8px;
-    padding: 4px 6px;
+    padding: 5px 7px;
     border-radius: 8px;
-    background: rgba(255, 255, 255, 0.02);
+    background: color-mix(in srgb, var(--panel-elevated) 78%, transparent);
     border: 1px solid transparent;
     transition: background 0.12s ease, border-color 0.12s ease;
   }
 
   .fs-row:hover {
-    background: rgba(255, 255, 255, 0.06);
-    border-color: rgba(255, 255, 255, 0.08);
+    background: var(--hover);
+    border-color: var(--border);
   }
 
   .fs-main {
@@ -369,7 +371,8 @@
     object-fit: cover;
     border-radius: 6px;
     flex-shrink: 0;
-    background: rgba(0, 0, 0, 0.35);
+    background: var(--panel);
+    border: 1px solid var(--border);
   }
 
   .fs-icon {
@@ -380,7 +383,8 @@
     justify-content: center;
     font-size: 18px;
     border-radius: 6px;
-    background: rgba(255, 255, 255, 0.06);
+    background: var(--hover);
+    border: 1px solid var(--border);
     flex-shrink: 0;
   }
 
@@ -392,7 +396,7 @@
   .fs-name {
     font-size: 12.5px;
     font-weight: 500;
-    color: rgba(255, 255, 255, 0.92);
+    color: var(--fg);
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -402,7 +406,7 @@
     display: flex;
     gap: 6px;
     font-size: 11px;
-    color: rgba(255, 255, 255, 0.5);
+    color: var(--fg-dim);
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -421,19 +425,21 @@
   }
 
   .fs-act {
-    border: 1px solid rgba(255, 255, 255, 0.14);
-    background: rgba(255, 255, 255, 0.04);
-    color: rgba(255, 255, 255, 0.85);
+    border: 1px solid var(--border);
+    background: var(--panel-elevated);
+    color: var(--fg);
     font-size: 11px;
     padding: 2px 7px;
     border-radius: 6px;
     cursor: pointer;
     white-space: nowrap;
+    transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease;
   }
 
   .fs-act:hover {
-    background: rgba(255, 255, 255, 0.12);
-    color: #fff;
+    background: var(--hover);
+    border-color: color-mix(in srgb, var(--fg) 22%, transparent);
+    color: var(--fg);
   }
 
   /* 预览弹窗 */
@@ -441,7 +447,7 @@
     position: fixed;
     inset: 0;
     z-index: 9999;
-    background: rgba(0, 0, 0, 0.72);
+    background: rgba(0, 0, 0, 0.56);
     backdrop-filter: blur(6px);
     display: flex;
     align-items: center;
@@ -452,13 +458,14 @@
   .fs-modal {
     width: min(92vw, 960px);
     max-height: 88vh;
-    background: #18181b;
-    border: 1px solid rgba(255, 255, 255, 0.14);
+    background: var(--panel-elevated);
+    border: 1px solid var(--border);
     border-radius: 12px;
     display: flex;
     flex-direction: column;
     overflow: hidden;
-    box-shadow: 0 24px 64px rgba(0, 0, 0, 0.55);
+    box-shadow: var(--shadow);
+    color: var(--fg);
   }
 
   .fs-modal-head {
@@ -466,7 +473,8 @@
     align-items: center;
     gap: 10px;
     padding: 10px 14px;
-    border-bottom: 1px solid rgba(255, 255, 255, 0.09);
+    border-bottom: 1px solid var(--border);
+    background: var(--panel);
   }
 
   .fs-modal-icon {
@@ -482,7 +490,7 @@
   .fs-modal-title {
     font-size: 13.5px;
     font-weight: 600;
-    color: #f4f4f5;
+    color: var(--fg);
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -490,7 +498,7 @@
 
   .fs-modal-path {
     font-size: 11px;
-    color: rgba(255, 255, 255, 0.45);
+    color: var(--fg-dim);
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -507,16 +515,17 @@
     width: 26px;
     height: 26px;
     border-radius: 6px;
-    border: 1px solid rgba(255, 255, 255, 0.14);
-    background: transparent;
-    color: rgba(255, 255, 255, 0.8);
+    border: 1px solid var(--border);
+    background: var(--panel-elevated);
+    color: var(--fg-dim);
     cursor: pointer;
+    transition: all 0.12s ease;
   }
 
   .fs-close:hover {
-    background: rgba(239, 68, 68, 0.25);
-    border-color: rgba(239, 68, 68, 0.5);
-    color: #fff;
+    background: rgba(239, 68, 68, 0.16);
+    border-color: rgba(239, 68, 68, 0.45);
+    color: #dc2626;
   }
 
   .fs-modal-body {
@@ -527,6 +536,7 @@
     align-items: center;
     justify-content: center;
     min-height: 180px;
+    background: var(--bg-solid);
   }
 
   .fs-preview-img {
@@ -548,8 +558,8 @@
     width: min(560px, 100%);
     padding: 20px;
     border-radius: 10px;
-    background: rgba(255, 255, 255, 0.04);
-    border: 1px solid rgba(255, 255, 255, 0.08);
+    background: var(--panel);
+    border: 1px solid var(--border);
     display: flex;
     flex-direction: column;
     gap: 14px;
@@ -559,7 +569,7 @@
   .fs-audio-badge {
     font-size: 14px;
     font-weight: 500;
-    color: #f4f4f5;
+    color: var(--fg);
     word-break: break-all;
     text-align: center;
   }
@@ -574,9 +584,19 @@
     padding: 6px 10px;
     border-radius: 6px;
     font-size: 11.5px;
-    background: rgba(245, 158, 11, 0.14);
+    background: rgba(245, 158, 11, 0.12);
     border: 1px solid rgba(245, 158, 11, 0.35);
+    color: #b45309;
+  }
+
+  :global(:root[data-theme='dark']) .fs-trunc-tip {
     color: #fcd34d;
+  }
+
+  @media (prefers-color-scheme: dark) {
+    :global(:root:not([data-theme='light'])) .fs-trunc-tip {
+      color: #fcd34d;
+    }
   }
 
   .fs-preview-text {
@@ -584,9 +604,9 @@
     margin: 0;
     padding: 12px;
     border-radius: 8px;
-    background: #09090b;
-    border: 1px solid rgba(255, 255, 255, 0.08);
-    color: #e4e4e7;
+    background: var(--panel);
+    border: 1px solid var(--border);
+    color: var(--fg);
     font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
     font-size: 12px;
     line-height: 1.55;
@@ -598,10 +618,43 @@
 
   .fs-tip {
     font-size: 13px;
-    color: rgba(255, 255, 255, 0.65);
+    color: var(--fg-dim);
   }
 
   .fs-tip.err {
-    color: #f87171;
+    color: var(--danger);
+  }
+
+  /* 浅色模式下为文件夹图标和滚动条补强对比度 */
+  :global(:root[data-theme='light']) .fs-box {
+    background: #f7f7f9;
+    border-color: rgba(24, 24, 27, 0.12);
+  }
+
+  :global(:root[data-theme='light']) .fs-row {
+    background: #ffffff;
+    border-color: rgba(24, 24, 27, 0.06);
+  }
+
+  :global(:root[data-theme='light']) .fs-row:hover {
+    background: #f0f4ff;
+    border-color: rgba(36, 95, 189, 0.22);
+  }
+
+  :global(:root[data-theme='light']) .fs-chip.active {
+    background: #e8f0fe;
+    border-color: #245fbd;
+    color: #1d4ed8;
+  }
+
+  :global(:root[data-theme='light']) .fs-act {
+    background: #ffffff;
+    border-color: rgba(24, 24, 27, 0.14);
+    color: #27272a;
+  }
+
+  :global(:root[data-theme='light']) .fs-act:hover {
+    background: #f4f4f5;
+    color: #09090b;
   }
 </style>
